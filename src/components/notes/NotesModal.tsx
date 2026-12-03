@@ -2165,10 +2165,7 @@ export function NotesModal({
     modifier: ShopifyAvailabilityModifier | "",
     { defaultToBackorder = false } = {}
   ): ShopifyAvailabilityStatus {
-    if (
-      Number(details.qtyAvailable || 0) > 0 ||
-      details.availability === "Available"
-    ) {
+    if (Number(details.qtyAvailable || 0) > 0) {
       return "in_stock";
     }
 
@@ -2253,22 +2250,15 @@ export function NotesModal({
           ? await handleAllVendorStockChange(true, { syncShopify: false })
           : await handleAllVendorStockChange(false, { syncShopify: false });
       const detailsForShopify = nextProductDetails || productDetails;
-      const hasAssignedVendor = detailsForShopify.vendors.some(
-        (vendor) => vendor.stockSource === "vendor"
-      );
-      const effectiveAvailability = !shopifyAvailabilityModifier &&
-        (!hasAssignedVendor || availability === "backordered")
-          ? availability
-          : getEffectiveShopifyAvailability(
-              detailsForShopify,
-              shopifyAvailabilityModifier
-            );
 
-      await saveShopifyAvailability(
-        detailsForShopify,
-        effectiveAvailability,
-        shopifyAvailabilityModifier
-      );
+      if (
+        availability === "backordered" &&
+        Number(detailsForShopify.qtyAvailable || 0) > 0
+      ) {
+        throw new Error("This product still has stock, so it cannot be set to Backordered.");
+      }
+
+      await saveShopifyAvailability(detailsForShopify, availability, "");
     } catch (err) {
       setDetailsError(
         err instanceof Error
