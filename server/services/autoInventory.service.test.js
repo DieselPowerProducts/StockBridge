@@ -109,6 +109,40 @@ test("applies a card mapping without changing vendor identity or exceptions", ()
   assert.deepEqual(result.missingSheetSkuExceptions, ["MISSING-LATER"]);
 });
 
+test("routes shared-sender sheets only to the vendor with matching headers", async () => {
+  const senderEmail = "system@sent-via.netsuite.com";
+  const randy = {
+    vendorId: "randy", senderEmail, skuHeader: "Sku", inventoryHeader: "Available Qty"
+  };
+  const sb = {
+    vendorId: "sb", senderEmail, skuHeader: "PART NUMBER",
+    inventoryHeader: "Sum of QTY AVAILABLE"
+  };
+  const message = {
+    from: { value: [{ address: senderEmail }] },
+    attachments: [{
+      filename: "searchresults.csv",
+      content: Buffer.from("PART NUMBER,Sum of QTY AVAILABLE ,Manufacturer\n10-1000,0,S&B\n")
+    }]
+  };
+
+  assert.equal(await _test.matchesConfiguredSheet(message, randy, [randy, sb]), false);
+  assert.equal(await _test.matchesConfiguredSheet(message, sb, [randy, sb]), true);
+});
+
+test("does not auto-route ambiguous shared-sender sheets", async () => {
+  const senderEmail = "system@sent-via.netsuite.com";
+  const first = { vendorId: "first", senderEmail, skuHeader: "Sku", inventoryHeader: "Qty" };
+  const second = { vendorId: "second", senderEmail, skuHeader: "Sku", inventoryHeader: "Qty" };
+  const message = {
+    from: { value: [{ address: senderEmail }] },
+    attachments: [{ filename: "stock.csv", content: Buffer.from("Sku,Qty\nABC,3\n") }]
+  };
+
+  assert.equal(await _test.matchesConfiguredSheet(message, first, [first, second]), false);
+  assert.equal(await _test.matchesConfiguredSheet(message, second, [first, second]), false);
+});
+
 
 const servicePath = require.resolve("./autoInventory.service");
 const catalogPath = require.resolve("./catalog.service");

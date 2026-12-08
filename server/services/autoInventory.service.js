@@ -594,6 +594,35 @@ async function parseSheetRows(content, attachment) {
   throw error;
 }
 
+async function matchesConfiguredAttachment(attachment, settings, senderSettings) {
+  try {
+    const rows = await parseSheetRows(attachment.content || Buffer.alloc(0), attachment);
+    const firstRow = rows[0] || {};
+    const matches = senderSettings.filter(
+      (candidate) =>
+        hasHeader(firstRow, candidate.skuHeader) &&
+        hasHeader(firstRow, candidate.inventoryHeader)
+    );
+    return matches.length === 1 && matches[0].vendorId === settings.vendorId;
+  } catch {
+    return false;
+  }
+}
+
+async function matchesConfiguredSheet(parsed, settings, senderSettings) {
+  if (!getSenderEmails(parsed).includes(settings.senderEmail)) {
+    return false;
+  }
+
+  for (const attachment of (parsed.attachments || []).filter(isInventorySheetAttachment)) {
+    if (await matchesConfiguredAttachment(attachment, settings, senderSettings)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function createSheetPreview(rows, maximumRows = 10) {
   const firstRow = rows[0] || {};
   const availableHeaders = Object.keys(firstRow)
@@ -1608,7 +1637,7 @@ async function applyStagedInventoryAudit(auditId) {
   };
 }
 
-async function processParsedMessageForSettings({ uid, parsed }, settings) {
+async function processParsedMessageForSettings({ uid, parsed }, settings, senderSettings = []) {
   const senderEmails = getSenderEmails(parsed);
 
   if (!senderEmails.includes(settings.senderEmail)) {
@@ -1635,6 +1664,10 @@ async function processParsedMessageForSettings({ uid, parsed }, settings) {
   };
 
   for (const attachment of sheetAttachments) {
+    if (senderSettings.length > 1 &&
+        !(await matchesConfiguredAttachment(attachment, settings, senderSettings))) {
+      continue;
+    }
     const result = await stageSheetAttachment({
       settings,
       attachment,
@@ -1662,10 +1695,10 @@ async function processParsedMessageForSettings({ uid, parsed }, settings) {
   return totals;
 }
 
-async function processMessageForSettings({ uid, source }, settings) {
+async function processMessageForSettings({ uid, source }, settings, senderSettings) {
   const parsed = await simpleParser(source);
 
-  return processParsedMessageForSettings({ uid, parsed }, settings);
+  return processParsedMessageForSettings({ uid, parsed }, settings, senderSettings);
 }
 
 async function processInventoryMessageSource({ auditId = "", messageUid, source }) {
@@ -1817,6 +1850,13 @@ async function runAutoInventoryImport() {
     errors: 0
   };
   const labeledUids = new Set();
+  const messagesToLabel = new Map();
+  const settingsBySender = new Map();
+  for (const settings of settingsList) {
+    const senderSettings = settingsBySender.get(settings.senderEmail) || [];
+    senderSettings.push(settings);
+    settingsBySender.set(settings.senderEmail, senderSettings);
+  }
 
   await client.connect();
   const lock = await client.getMailboxLock("INBOX");
@@ -1852,7 +1892,41 @@ async function runAutoInventoryImport() {
         });
       }
 
-      const latestMessage = getLatestMessage(messages);
+      const senderSettings = settingsBySender.get(settings.senderEmail);
+      let latestMessage = getLatestMessage(messages);
+      let latestMessageWithSource;
+
+      if (senderSettings.length > 1) {
+        const newestFirst = messages.sort((left, right) =>
+          getMessageDateValue(right) - getMessageDateValue(left) ||
+          Number(right.uid) - Number(left.uid)
+        );
+        latestMessage = null;
+        for (const message of newestFirst) {
+          const fetched = await client.fetchOne(
+            String(message.uid),
+            { internalDate: true, source: true },
+            { uid: true }
+          );
+          if (!fetched?.source) {
+            continue;
+          }
+          const parsed = await simpleParser(fetched.source);
+          if (await matchesConfiguredSheet(parsed, settings, senderSettings)) {
+            latestMessage = message;
+            latestMessageWithSource = fetched;
+            break;
+          }
+        }
+      }
+
+      for (const message of messages) {
+        messagesToLabel.set(String(message.uid), {
+          message,
+          settings,
+          senderSettings
+        });
+      }
 
       if (!latestMessage) {
         continue;
@@ -1865,7 +1939,7 @@ async function runAutoInventoryImport() {
         latestUid: String(latestMessage.uid)
       });
 
-      const latestMessageWithSource = await client.fetchOne(
+      latestMessageWithSource ||= await client.fetchOne(
         String(latestMessage.uid),
         { internalDate: true, source: true },
         { uid: true }
@@ -1887,7 +1961,8 @@ async function runAutoInventoryImport() {
             latestMessageWithSource.internalDate || latestMessage.internalDate,
           source: latestMessageWithSource.source
         },
-        settings
+        settings,
+        senderSettings
       );
 
       totals.attachments += result.attachments;
@@ -1907,64 +1982,32 @@ async function runAutoInventoryImport() {
         followUpsSet: result.followUpsSet || 0
       });
 
-      for (const message of messages) {
-        const labelKey = String(message.uid);
+    }
 
-        if (labeledUids.has(labelKey)) {
+    for (const [uid, { message, settings, senderSettings }] of messagesToLabel) {
+      try {
+        const fetched = await client.fetchOne(
+          uid, { internalDate: true, source: true }, { uid: true }
+        );
+        if (!fetched?.source) {
           continue;
         }
-
-        const messageWithSource =
-          labelKey === String(latestMessage.uid)
-            ? latestMessageWithSource
-            : await client.fetchOne(
-                String(message.uid),
-                { internalDate: true, source: true },
-                { uid: true }
-              );
-
-        if (!messageWithSource?.source) {
-          continue;
+        const parsed = await simpleParser(fetched.source);
+        const shouldLabel = senderSettings.length > 1
+          ? (await Promise.all(senderSettings.map((candidate) =>
+              matchesConfiguredSheet(parsed, candidate, senderSettings)
+            ))).some(Boolean)
+          : await shouldLabelMessageForSettings({ source: fetched.source }, settings);
+        if (shouldLabel && !labeledUids.has(uid) &&
+            await applyVendorInventoryLabel(client, message.uid)) {
+          labeledUids.add(uid);
+          totals.labeled += 1;
         }
-
-        let shouldLabel = false;
-
-        try {
-          shouldLabel = await shouldLabelMessageForSettings(
-            {
-              uid: message.uid,
-              internalDate: messageWithSource.internalDate || message.internalDate,
-              source: messageWithSource.source
-            },
-            settings
-          );
-        } catch (error) {
-          totals.errors += 1;
-          console.error("Unable to inspect vendor inventory email for labeling.", {
-            uid: message.uid,
-            label: vendorInventoryLabel,
-            error: error.message
-          });
-          continue;
-        }
-
-        if (!shouldLabel) {
-          continue;
-        }
-
-        try {
-          if (await applyVendorInventoryLabel(client, message.uid)) {
-            labeledUids.add(labelKey);
-            totals.labeled += 1;
-          }
-        } catch (error) {
-          totals.errors += 1;
-          console.error("Unable to label or archive vendor inventory email.", {
-            uid: message.uid,
-            label: vendorInventoryLabel,
-            error: error.message
-          });
-        }
+      } catch (error) {
+        totals.errors += 1;
+        console.error("Unable to label or archive vendor inventory email.", {
+          uid, label: vendorInventoryLabel, error: error.message
+        });
       }
     }
   } finally {
@@ -1985,6 +2028,7 @@ module.exports = {
     applyAuditMappingToSettings,
     createSheetData,
     getTrackedSheetQuantity,
+    matchesConfiguredSheet,
     parseInventoryResult,
     stageSheetAttachment
   }
