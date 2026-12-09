@@ -143,6 +143,76 @@ test("does not auto-route ambiguous shared-sender sheets", async () => {
   assert.equal(await _test.matchesConfiguredSheet(message, second, [first, second]), false);
 });
 
+test("Gmail message processing routes shared-sender sheets to the right vendor", async () => {
+  const senderEmail = "system@sent-via.netsuite.com";
+  const randy = {
+    vendorId: "randy", senderEmail, skuHeader: "Sku", inventoryHeader: "Available Qty",
+    inventoryMode: "numerical", skuExceptions: [], missingSheetSkuExceptions: []
+  };
+  const sb = {
+    vendorId: "sb", senderEmail, skuHeader: "PART NUMBER",
+    inventoryHeader: "Sum of QTY AVAILABLE", inventoryMode: "numerical",
+    skuExceptions: [], missingSheetSkuExceptions: []
+  };
+  const source = (csv) => [
+    `From: NetSuite <${senderEmail}>`,
+    "Subject: Inventory Feed",
+    "MIME-Version: 1.0",
+    'Content-Type: multipart/mixed; boundary="sheet"',
+    "",
+    "--sheet",
+    'Content-Type: text/csv; name="searchresults.csv"',
+    'Content-Disposition: attachment; filename="searchresults.csv"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    Buffer.from(csv).toString("base64"),
+    "--sheet--",
+    ""
+  ].join("\r\n");
+
+  await withStagingHarness(async ({ staged, processInventoryMessageSource }) => {
+    await processInventoryMessageSource({
+      messageUid: "randy-message",
+      source: source("Sku,Available Qty\nRK-1,3\n")
+    });
+    await processInventoryMessageSource({
+      messageUid: "sb-message",
+      source: source("PART NUMBER,Sum of QTY AVAILABLE\nSB-1,5\n")
+    });
+
+    assert.deepEqual(staged.map((item) => item.summary.vendorId), ["randy", "sb"]);
+  }, null, { settings: [randy, sb] });
+});
+
+test("remapping a crossed shared-sender sheet is blocked", async () => {
+  const senderEmail = "system@sent-via.netsuite.com";
+  const randy = { vendorId: "randy", senderEmail, skuHeader: "Sku", inventoryHeader: "Available Qty" };
+  const sb = { vendorId: "sb", senderEmail, skuHeader: "PART NUMBER",
+    inventoryHeader: "Sum of QTY AVAILABLE" };
+  const source = [
+    `From: NetSuite <${senderEmail}>`,
+    "Subject: S&B Filters Inventory Feed",
+    "MIME-Version: 1.0",
+    'Content-Type: multipart/mixed; boundary="sheet"',
+    "",
+    "--sheet",
+    'Content-Type: text/csv; name="searchresults.csv"',
+    'Content-Disposition: attachment; filename="searchresults.csv"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    Buffer.from("PART NUMBER,Sum of QTY AVAILABLE\nSB-1,5\n").toString("base64"),
+    "--sheet--",
+    ""
+  ].join("\r\n");
+
+  await withStagingHarness(async ({ processInventoryMessageSource }) => {
+    await assert.rejects(
+      processInventoryMessageSource({ auditId: "wrong-card", messageUid: "sb-message", source }),
+      { statusCode: 409 }
+    );
+  }, null, { settings: [randy, sb], audit: { vendorId: "randy", senderEmail } });
+});
+
 
 const servicePath = require.resolve("./autoInventory.service");
 const catalogPath = require.resolve("./catalog.service");
@@ -158,7 +228,7 @@ function restoreModule(modulePath, original) {
   else delete require.cache[modulePath];
 }
 
-async function withStagingHarness(callback, vendorProducts = null) {
+async function withStagingHarness(callback, vendorProducts = null, options = {}) {
   const paths = [
     servicePath,
     catalogPath,
@@ -199,6 +269,7 @@ async function withStagingHarness(callback, vendorProducts = null) {
     loaded: true,
     exports: {
       getAuditByAttachment: async () => null,
+      getAuditRecord: async () => options.audit || null,
       stageAudit: async (summary, rows, missingSkus) => {
         staged.push({ summary, rows, missingSkus });
         return { id: "sheet-1", status: summary.status };
@@ -232,6 +303,7 @@ async function withStagingHarness(callback, vendorProducts = null) {
     filename: settingsPath,
     loaded: true,
     exports: {
+      getEnabledSettings: async () => options.settings || [],
       setSkuException: async (...args) => exceptionUpdates.push(args),
       setMissingSheetSkuException: async (...args) =>
         missingSheetExceptionUpdates.push(args)
@@ -246,6 +318,7 @@ async function withStagingHarness(callback, vendorProducts = null) {
       exceptionUpdates,
       missingSheetExceptionUpdates,
       staged,
+      processInventoryMessageSource: service.processInventoryMessageSource,
       stageSheetAttachment: service._test.stageSheetAttachment
     });
   } finally {

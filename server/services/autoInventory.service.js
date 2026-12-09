@@ -1660,7 +1660,7 @@ async function processParsedMessageForSettings({ uid, parsed }, settings, sender
     errors: 0,
     attachments: 0,
     followUpsSet: 0,
-    shouldLabel: sheetAttachments.length > 0
+    shouldLabel: false
   };
 
   for (const attachment of sheetAttachments) {
@@ -1668,6 +1668,7 @@ async function processParsedMessageForSettings({ uid, parsed }, settings, sender
         !(await matchesConfiguredAttachment(attachment, settings, senderSettings))) {
       continue;
     }
+    totals.shouldLabel = true;
     const result = await stageSheetAttachment({
       settings,
       attachment,
@@ -1703,6 +1704,8 @@ async function processMessageForSettings({ uid, source }, settings, senderSettin
 
 async function processInventoryMessageSource({ auditId = "", messageUid, source }) {
   let settingsList = await settingsService.getEnabledSettings();
+  const allSettings = settingsList;
+  const parsed = await simpleParser(source);
 
   if (auditId) {
     const audit = await auditsService.getAuditRecord(auditId);
@@ -1713,12 +1716,29 @@ async function processInventoryMessageSource({ auditId = "", messageUid, source 
       throw error;
     }
 
-    settingsList = settingsList
+    const senderSettings = allSettings.filter(
+      (settings) => settings.senderEmail === audit.senderEmail
+    );
+    if (senderSettings.length > 1) {
+      const belongsToAnotherVendor = await Promise.all(
+        senderSettings
+          .filter((settings) => settings.vendorId !== audit.vendorId)
+          .map((settings) => matchesConfiguredSheet(parsed, settings, senderSettings))
+      );
+      if (belongsToAnotherVendor.some(Boolean)) {
+        const error = new Error(
+          "This inventory sheet matches another vendor's configured columns. Reject this card instead of remapping it."
+        );
+        error.statusCode = 409;
+        throw error;
+      }
+    }
+
+    settingsList = allSettings
       .filter((settings) => settings.vendorId === audit.vendorId)
       .map((settings) => applyAuditMappingToSettings(settings, audit));
   }
 
-  const parsed = await simpleParser(source);
   const totals = {
     imported: 0,
     staged: 0,
@@ -1730,12 +1750,16 @@ async function processInventoryMessageSource({ auditId = "", messageUid, source 
   };
 
   for (const settings of settingsList) {
+    const senderSettings = allSettings.filter(
+      (candidate) => candidate.senderEmail === settings.senderEmail
+    );
     const result = await processParsedMessageForSettings(
       {
         uid: messageUid,
         parsed
       },
-      settings
+      settings,
+      senderSettings
     );
 
     totals.imported += result.imported;
