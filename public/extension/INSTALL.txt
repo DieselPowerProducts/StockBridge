@@ -1,4 +1,4 @@
-﻿StockBridge Chrome Extension 0.2.9
+﻿StockBridge Chrome Extension 0.2.10
 
 Extension ID: hbfdbpbfefkbpmljbfnhedljapnlbfhl
 
