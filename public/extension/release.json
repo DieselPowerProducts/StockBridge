@@ -1,9 +1,9 @@
 ﻿{
     "name":  "StockBridge",
-    "version":  "0.2.10",
+    "version":  "0.2.11",
     "extensionId":  "hbfdbpbfefkbpmljbfnhedljapnlbfhl",
     "updateUrl":  "https://stockbridgedpp.vercel.app/extension/updates.xml",
     "crxUrl":  "https://stockbridgedpp.vercel.app/extension/stockbridge.crx",
     "installUrl":  "https://stockbridgedpp.vercel.app/extension/install.html",
-    "sha256":  "7147eab4945e4b1018f9f4f6ce101148303efa7382ffc316fcf410cfbc78e502"
+    "sha256":  "c34cf1b38e1238151da50cdb12c3d53c4d88377f5336d145b042b24fae704fc7"
 }
