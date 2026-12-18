@@ -735,6 +735,7 @@ async function getProductVariants(productId) {
                   key: "product_availability"
                 ) {
                   value
+                  compareDigest
                 }
               }
               pageInfo {
@@ -794,6 +795,7 @@ function aggregateTrackedCollectiveInventoryVariants(variants) {
       inventoryPolicies: new Set(),
       hasDiscontinuedAvailability: false,
       productAvailabilityByVariantId: new Map(),
+      availabilityDigests: new Map(),
       productIds: new Set(),
       variantIds: new Set()
     };
@@ -810,6 +812,7 @@ function aggregateTrackedCollectiveInventoryVariants(variants) {
 
     if (variant?.id) {
       current.variantIds.add(variant.id);
+      current.availabilityDigests.set(variant.id, variant.productAvailability?.compareDigest ?? null);
       current.productAvailabilityByVariantId.set(
         variant.id,
         String(variant?.productAvailability?.value || "").trim()
@@ -842,6 +845,7 @@ function aggregateTrackedCollectiveInventoryVariants(variants) {
       inventoryPolicy,
       availability,
       hasDiscontinuedAvailability: record.hasDiscontinuedAvailability,
+      availabilityDigests: record.availabilityDigests,
       productIds: Array.from(record.productIds),
       variantIds,
       availabilityMetafieldMismatch:
@@ -876,6 +880,7 @@ async function getTrackedCollectiveInventory() {
                 key: "product_availability"
               ) {
                 value
+                compareDigest
               }
               product {
                 id
@@ -925,6 +930,7 @@ async function syncCollectiveAvailabilityMetafields(records, options = {}) {
       namespace: metafieldNamespace,
       ownerId,
       type: "single_line_text_field",
+      compareDigest: record.availabilityDigests.get(ownerId),
       value: availabilityValues[record.availability]
     }))
   );
@@ -1069,6 +1075,8 @@ function normalizeAvailabilitySyncRecord(record) {
   } catch (error) {
     return null;
   }
+  // Only the guarded SKU Nexus workflow can initiate this transition.
+  if (availability === "discontinued") return null;
 
   return {
     availability,
@@ -1118,6 +1126,9 @@ function getAvailabilityTargetChanges(target) {
   const metafieldsToSet = metafields.filter((metafield) => {
     const variant = target.variants.find((item) => item.id === metafield.ownerId);
     const current = getVariantMetafieldByKey(variant, metafield.key);
+    if (metafield.key === availabilityMetafieldKey) {
+      metafield.compareDigest = current?.compareDigest ?? null;
+    }
 
     return (
       !current ||
@@ -1167,6 +1178,7 @@ async function getAvailabilityVariantTargets(records) {
               inventoryPolicy
               productAvailability: metafield(namespace: "custom", key: "product_availability") {
                 value
+                compareDigest
               }
               productAvailabilityDate: metafield(namespace: "custom", key: "product_availability_date") {
                 value
@@ -2235,6 +2247,57 @@ async function syncVariantAvailabilityMetafields(records, options = {}) {
   };
 }
 
+// Called only after both live SKU Nexus checks pass. No local-only fallback,
+// inventory policy changes, date removals, or BTO changes for this transition.
+async function discontinueProductAvailability(sku) {
+  const safeSku = normalizeSku(sku);
+  if (!safeSku) throw createHttpError(400, "Product SKU is required.");
+  const variants = [];
+  let after = null;
+  do {
+    const data = await shopifyGraphQL(`
+      query DiscontinuationVariants($query: String!, $after: String) {
+        productVariants(first: 250, query: $query, after: $after) {
+          nodes {
+            id sku
+            productAvailability: metafield(namespace: "custom", key: "product_availability") {
+              value compareDigest
+            }
+          }
+          pageInfo { hasNextPage endCursor }
+        }
+      }`, { query: getProductSearchQuery(safeSku), after }, shopifyAvailabilityProfile);
+    const page = data?.productVariants;
+    if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== "boolean" ||
+        (page.pageInfo.hasNextPage && (!page.pageInfo.endCursor || page.pageInfo.endCursor === after))) {
+      throw createHttpError(502, "Incomplete Shopify variant results.");
+    }
+    variants.push(...page.nodes.filter((variant) => normalizeSku(variant?.sku) === safeSku));
+    after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+  } while (after);
+
+  if (!variants.length) throw createHttpError(404, "No Shopify variants matched this SKU.");
+  if (hasDiscontinuedAvailability(variants)) return;
+  // Keep duplicate matches in a single atomic Shopify mutation.
+  if (variants.length > 25) throw createHttpError(409, "Too many duplicate Shopify variants.");
+  const metafields = variants.map((variant) => ({
+    ownerId: variant.id,
+    namespace: metafieldNamespace,
+    key: availabilityMetafieldKey,
+    type: "single_line_text_field",
+    value: availabilityValues.discontinued,
+    compareDigest: variant.productAvailability?.compareDigest ?? null
+  }));
+  await setMetafields(metafields);
+  const ownerIds = variants.map((variant) => variant.id);
+  verifyMetafieldChanges({
+    deleteKeys: [],
+    metafields,
+    ownerIds,
+    verifiedMetafieldsByOwnerId: await getVariantAvailabilityMetafields(ownerIds)
+  });
+}
+
 async function updateProductAvailability({
   sku,
   availability,
@@ -2249,9 +2312,10 @@ async function updateProductAvailability({
   if (requestedStatus === "discontinued") {
     throw createHttpError(
       409,
-      "Discontinued availability is managed in Shopify and is read-only in StockBridge."
+      "Use the Discontinued button to check SKU Nexus before discontinuing a product."
     );
   }
+  await shopifyAvailabilityStateService.assertNotDiscontinued(sku);
 
   if (requestedStatus === "backordered") {
     const warehouseQtyAvailable = await getWarehouseQtyAvailableForSku(sku);
@@ -2344,6 +2408,12 @@ async function updateProductAvailability({
   });
   const inventoryPolicy = getInventoryPolicyForAvailability(status);
 
+  for (const field of metafields) {
+    if (field.key === availabilityMetafieldKey) {
+      const variant = variantsToUpdate.find((item) => item.id === field.ownerId);
+      field.compareDigest = variant.productAvailability?.compareDigest ?? null;
+    }
+  }
   const savedMetafields = await setMetafields(metafields);
   const deletedMetafields = await deleteMetafields(variantIds, deleteKeys);
   const verifiedMetafieldsByVariantId = await getVariantAvailabilityMetafields(
@@ -2616,6 +2686,7 @@ async function resolveOrder({ orderNumber, customerEmail, createdAt, skus }) {
 }
 
 module.exports = {
+  discontinueProductAvailability,
   aggregateTrackedCollectiveInventoryVariants,
   getTrackedCollectiveInventory,
   getQuickShipMetafieldStates,

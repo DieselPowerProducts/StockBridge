@@ -293,6 +293,7 @@ async function refreshProductDetails(sku, options = {}) {
 async function assignProductVendor({ sku, vendorId }) {
   const safeSku = normalizeRequiredString(sku, "Product SKU is required.");
   const safeVendorId = normalizeRequiredString(vendorId, "Vendor ID is required.");
+  await shopifyAvailabilityStateService.assertNotDiscontinued(safeSku);
 
   const [, vendorSettings] = await Promise.all([
     catalogService.getVendorDetails(safeVendorId),
@@ -377,6 +378,7 @@ async function assignProductVendor({ sku, vendorId }) {
 }
 
 async function setProductFollowUp({ sku, followUpDate, followUpNoEta }) {
+  await shopifyAvailabilityStateService.assertNotDiscontinued(sku);
   const wantsNoEta = ["1", "true", "yes", "on"].includes(String(followUpNoEta || "").trim().toLowerCase());
   if (wantsNoEta) {
     const details = await catalogService.getProductDetails(sku);
@@ -415,6 +417,7 @@ async function setProductFollowUp({ sku, followUpDate, followUpNoEta }) {
 
 async function setProductBuiltToOrderLeadTime({ sku, buildToOrderLeadTime }) {
   const safeSku = normalizeRequiredString(sku, "Product SKU is required.");
+  await shopifyAvailabilityStateService.assertNotDiscontinued(safeSku);
   const savedLeadTime =
     await shopifyAvailabilityStateService.setBuildToOrderLeadTime({
       sku: safeSku,
@@ -510,6 +513,7 @@ async function setProductVendorDetails({
   productCost
 }) {
   const safeSku = normalizeRequiredString(sku, "Product SKU is required.");
+  await shopifyAvailabilityStateService.assertNotDiscontinued(safeSku);
   const safeVendorId = normalizeRequiredString(vendorId, "Vendor ID is required.");
   const safeVendorProductId = normalizeRequiredString(
     vendorProductId,
@@ -594,6 +598,7 @@ async function setProductVendorAutoInventory({
   enabled
 }) {
   const safeSku = normalizeRequiredString(sku, "Product SKU is required.");
+  await shopifyAvailabilityStateService.assertNotDiscontinued(safeSku);
   const safeVendorId = normalizeRequiredString(vendorId, "Vendor ID is required.");
   const safeVendorProductId = normalizeRequiredString(
     vendorProductId,
@@ -788,6 +793,9 @@ async function setVendorProductQuantity({
     throw error;
   }
 
+  await shopifyAvailabilityStateService.assertNotDiscontinued(
+    resolvedVendorProduct.product_sku || resolvedVendorProduct.sku
+  );
   const productSku =
     resolvedVendorProduct.sku ||
     resolvedVendorProduct.product_sku ||
@@ -870,6 +878,9 @@ async function setProductVendorBuiltToOrder({ sku, vendorId, vendorProductId, en
     throw error;
   }
   const details = await catalogService.getProductDetails(safeSku);
+  if (details.shopifyAvailabilityStatus === "discontinued") {
+    throw Object.assign(new Error("This SKU is permanently discontinued."), { statusCode: 409 });
+  }
   const vendor = details.vendors.find((item) =>
     item.stockSource === "vendor" && item.id === safeVendorId &&
     item.vendorProductId === safeVendorProductId

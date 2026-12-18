@@ -90,6 +90,7 @@ test("Shopify token requests retry temporary server failures", async () => {
 });
 
 test("unlisted kit components can change local availability without a Shopify variant", async (t) => {
+  t.mock.method(availabilityStateService, "assertNotDiscontinued", async () => {});
   const previous = {
     clientId: process.env.SHOPIFY_CLIENT_ID2,
     clientSecret: process.env.SHOPIFY_CLIENT_SECRET2,

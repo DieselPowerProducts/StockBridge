@@ -12,6 +12,10 @@
       "includeFiles": "server/**",
       "maxDuration": 180
     },
+    "api/cron/product-discontinuations.js": {
+      "includeFiles": "server/**",
+      "maxDuration": 180
+    },
     "api/cron/catalog-shopify-reconciliation.js": {
       "includeFiles": "server/**",
       "maxDuration": 180
@@ -67,6 +71,10 @@
     {
       "path": "/api/cron/catalog-full-sync",
       "schedule": "15 10 * * *"
+    },
+    {
+      "path": "/api/cron/product-discontinuations",
+      "schedule": "10 9 * * *"
     },
     {
       "path": "/api/cron/catalog-shopify-reconciliation",

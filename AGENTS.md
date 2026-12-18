@@ -17,8 +17,9 @@ usually `main`. The Vercel project is `stock-bridge` under the
 - Frontend: React 19, TypeScript, Vite.
 - Backend: Express 5 server under `server/`, exposed through Vercel functions.
 - API entrypoint: `api/index.js`.
-- Scheduled sync entrypoints: `api/cron/catalog-full-sync.js`,
-  `api/cron/catalog-warehouse-sync.js`, and `api/cron/auto-inventory.js`.
+- Scheduled sync entrypoints include `api/cron/catalog-full-sync.js`,
+  `api/cron/catalog-warehouse-sync.js`, `api/cron/auto-inventory.js`, and
+  `api/cron/product-discontinuations.js`.
 - Event-driven Shopify availability consumer:
   `api/queues/shopify-availability-sync.js`.
 - Authenticated manual Shopify availability recovery endpoint:
@@ -228,7 +229,7 @@ StockBridge writes Shopify availability data to variant metafields through
 GraphQL:
 
 - `custom.product_availability` (`single_line_text_field`) uses these exact
-  values: `In Stock`, `Out of Stock`, `Backorder`, and `Built to Order`.
+  values: `In Stock`, `Out of Stock`, `Backorder`, `Built to Order`, and `Discontinued`.
 - `custom.product_availability_date` (`date_time`) is set from the product
   follow-up date when relevant.
 - `custom.availability_date_confirmed` (`boolean`) is `true` for backorder dates
@@ -244,8 +245,19 @@ Availability button rules:
   `custom.product_availability` value. If any matching variant is set to
   `Discontinued` (case-insensitive), do not change its availability metafields,
   BTO message, availability date fields, or inventory policy. This applies to
-  buttons, queued updates, Shopify Collective sync, and nightly reconciliation;
-  the discontinued value is managed manually in Shopify.
+  buttons, queued updates, Shopify Collective sync, and nightly reconciliation.
+  A saved discontinued status is permanent and takes precedence over stock,
+  future Shopify imports, and vendor updates for the same SKU.
+
+- `Discontinued` in Notes uses the authenticated `POST /shopify/products/discontinue`
+  workflow only. Save the request in `pending_product_discontinuations` before
+  checking live SKU Nexus data. Check active vendor POs with a PO number and
+  no associated order number for a matching product line, then check DPP Warehouse
+  physical `qty`. Never substitute cached stock, vendor stock or `qty_available`.
+  Only zero on hand and no matching active stock orders permit writing the Shopify
+  availability field. Verify the write before marking the SKU discontinued.
+  Blocked and failed checks stay pending. The authenticated daily cron at
+  09:10 UTC sends a check per pending SKU to the Shopify availability queue.
 
 - `In Stock` enables vendor stock and clears availability date, confirmed, and
   BTO message metafields.
@@ -309,7 +321,7 @@ It includes:
 - A No ETA checkbox. When checked for a backordered product, Shopify availability
   still gets `Backorder`, but no availability date is pushed.
 - Shopify availability buttons for `In Stock`, `Out of Stock`, `Backordered`,
-  and `Built to Order`, with the active state shown by button color.
+  `Built to Order`, and `Discontinued`, with the active state shown by button color.
 - Built-to-order lead time storage. If no BTO vendor supplies a build time, the
   modal stores the entered lead time per SKU and rehydrates it when reopened.
   The lead-time box stays visible while the product is in BTO state.

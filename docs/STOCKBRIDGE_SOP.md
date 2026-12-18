@@ -46,9 +46,20 @@
 | **Backordered** | Marks the product backordered, removes vendor stock, and uses the follow-up date in Shopify unless No ETA is set. It is blocked when DPP warehouse stock exists. |
 | **BTO** | Sets Built to Order and its lead-time message when eligible. At least one vendor must be assigned and every assigned vendor and warehouse source must be out of stock. It does not itself turn vendor stock off. |
 | **Remove ATC** | Sets Out of Stock and disables Shopify's continue-selling policy for the matching variant. Use only when the item should not be purchasable. |
-| **Discontinued** | Read-only in StockBridge. Set or remove Discontinued in Shopify, not here. StockBridge should not overwrite a Shopify Discontinued availability value. |
+| **Discontinued** | Select this only when the SKU is permanently discontinued. Check the SKU and choose **Confirm discontinuation**. You cannot undo the request. |
 
 Shopify updates can be queued after follow-up, stock, or lead-time edits. A brief delay is normal. If the app reports a failed Shopify update, do not assume the storefront changed: verify in Shopify, then retry or escalate. A product can show **Backorder** instead of **Built to Order** when it has an explicit backorder override, another source still has stock, or the BTO requirements are not met.
+
+### Discontinue a SKU
+
+In **Notes**, choose **Discontinued** and verify the SKU in the confirmation. Confirming starts an immediate check in SKU Nexus. StockBridge sets Shopify’s **Product availability** to **Discontinued** only when both conditions hold.
+
+- The **Qty** on hand across DPP Warehouse locations is zero. Reserved units still count.
+- No **Active** purchase order for the SKU’s vendors contains this SKU without a customer **Order Number**. A stock PO has a **PO Number** and a blank **Order Number**.
+
+If either condition blocks the change, **Discontinuation pending** shows the last check, warehouse Qty and matching stock PO numbers. You can close Notes. StockBridge checks again every night, including after a failed lookup. If a PO closes and adds 60 units to the warehouse, the SKU stays pending until all 60 are gone and no other active stock PO contains it.
+
+Once Shopify confirms **Discontinued**, the SKU leaves Stock Check. StockBridge locks its availability permanently, even if a vendor later reports stock.
 
 ### Work with vendor assignments
 

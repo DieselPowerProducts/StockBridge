@@ -315,6 +315,7 @@ export function App() {
           {route.page === "vendors" && (
             <VendorsPage
               selectedVendor={route.vendor}
+              productStockUpdate={productStockUpdate}
               onBackToVendors={() => setHashRoute("vendors")}
               onOpenNotes={setSelectedSku}
               onSelectVendor={(vendorId) => setHashRoute("vendors", vendorId)}

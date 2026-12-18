@@ -10,6 +10,7 @@ import {
   assignProductVendor,
   createNote,
   deleteNote,
+  discontinueProduct,
   getEmailTemplates,
   getNotesBootstrap,
   getProductDetails,
@@ -353,6 +354,7 @@ function formatParentKitQuantityLabel(parentKit: ProductParentKit) {
 }
 
 function getAvailabilityBadgeClass(availability: ProductAvailability) {
+  if (availability === "Discontinued") return "availability-discontinued";
   if (availability === "Available") {
     return "availability-available";
   }
@@ -365,7 +367,7 @@ function getAvailabilityBadgeClass(availability: ProductAvailability) {
 }
 
 function formatKitChildAvailabilityDetail(childProduct: ProductKitChild) {
-  if (childProduct.availability === "Available") {
+  if (childProduct.availability === "Available" || childProduct.availability === "Discontinued") {
     return "";
   }
 
@@ -406,15 +408,15 @@ function getShopifyAvailabilityStatus(
     getProductDetailsBuiltToOrderLeadTime(productDetails).trim()
   );
 
-  if (productDetails.qtyAvailable > 0) {
-    return "in_stock";
-  }
-
   if (
     savedAvailability === "discontinued" ||
     currentAvailability === "discontinued"
   ) {
     return "discontinued";
+  }
+
+  if (productDetails.qtyAvailable > 0) {
+    return "in_stock";
   }
 
   if (savedAvailability === "out_of_stock" || currentAvailability === "out_of_stock") {
@@ -483,6 +485,7 @@ function getProductAvailabilityFromShopifyStatus(
   status: ShopifyAvailabilityStatus | "",
   productDetails?: ProductDetails
 ): ProductAvailability | "" {
+  if (status === "discontinued") return "Discontinued";
   if (productDetails && productDetails.qtyAvailable > 0) {
     return "Available";
   }
@@ -495,8 +498,6 @@ function getProductAvailabilityFromShopifyStatus(
     case "out_of_stock":
     case "backordered":
       return "Backorder";
-    case "discontinued":
-      return productDetails?.availability || "Backorder";
     default:
       return "";
   }
@@ -677,6 +678,8 @@ export function NotesModal({
   const [vendorDetailsStatus, setVendorDetailsStatus] = useState("");
   const [isShopifyAvailabilitySaving, setIsShopifyAvailabilitySaving] =
     useState(false);
+  const [discontinuationStep, setDiscontinuationStep] =
+    useState<"confirm" | "checking" | "">("");
   const [shopifyAvailabilityStatus, setShopifyAvailabilityStatus] =
     useState("");
   const [
@@ -867,6 +870,7 @@ export function NotesModal({
     setVendorDetailsStatus("");
     setFollowUpNoEta(false);
     setIsShopifyAvailabilitySaving(false);
+    setDiscontinuationStep("");
     setShopifyAvailabilityStatus("");
     setCurrentShopifyAvailability("");
     setShopifyAvailabilityModifier("");
@@ -2018,7 +2022,17 @@ export function NotesModal({
   const builtToOrderVendor = getBuiltToOrderVendor(productDetails);
   const isShopifyDiscontinued =
     productDetails?.shopifyAvailabilityStatus === "discontinued";
-  const currentStockAvailability: "in_stock" | "backordered" =
+  const pendingDiscontinuation = productDetails?.pendingDiscontinuation;
+  const checkingDiscontinuation = discontinuationStep === "checking";
+  const cannotDiscontinue = Boolean(
+    !productDetails || productDetails.sku.toUpperCase() !== sku.trim().toUpperCase() ||
+    isShopifyDiscontinued || pendingDiscontinuation || isProductDetailsLoading ||
+    isProductRefreshing || isShopifyAvailabilitySaving || isFollowUpSaving ||
+    isBulkVendorStockSaving || isVendorAssigning || isBuiltToOrderLeadTimeSaving ||
+    savingVendorBtoId || savingVendorDetailsId || togglingVendorAutoInventoryId ||
+    Object.values(pendingVendorStock).some(Boolean)
+  );
+  const currentStockAvailability = isShopifyDiscontinued ? "" :
     currentShopifyAvailability === "in_stock" ||
     productDetails?.availability === "Available"
       ? "in_stock"
@@ -2031,11 +2045,11 @@ export function NotesModal({
   const builtToOrderMessagePreview = formatBuiltToOrderMessage(
     builtToOrderLeadTimeValue
   );
-  const shouldShowBuiltToOrderLeadTime =
+  const shouldShowBuiltToOrderLeadTime = !isShopifyDiscontinued && (
     shopifyAvailabilityModifier === "built_to_order" ||
     currentShopifyAvailability === "built_to_order" ||
     isBuiltToOrderLeadTimeOpen ||
-    productDetails?.availability === "Built to Order";
+    productDetails?.availability === "Built to Order");
   const canShowParentKits = parentKits.length > 0;
   const isRouteMode = mode === "route";
   const mentionSuggestions = activeMention
@@ -2342,11 +2356,37 @@ export function NotesModal({
     }
   }
 
+  async function confirmDiscontinuation() {
+    if (!productDetails || cannotDiscontinue) return;
+    setDetailsError("");
+    setShopifyAvailabilityStatus("");
+    setIsFollowUpPickerOpen(false);
+    setIsVendorSearchOpen(false);
+    setOpenVendorDetailsId("");
+    setDiscontinuationStep("checking");
+    setIsShopifyAvailabilitySaving(true);
+    try {
+      const result = await discontinueProduct(productDetails.sku);
+      setProductDetails(result);
+      setCurrentShopifyAvailability(getDisplayedShopifyAvailabilityStatus(result));
+      setShopifyAvailabilityModifier(getDisplayedShopifyAvailabilityModifier(result));
+      onProductStockChanged?.(getProductDetailsStockUpdate(result));
+    } catch (error) {
+      setDetailsError(error instanceof Error ? error.message : "Unable to confirm discontinuation.");
+    } finally {
+      setIsShopifyAvailabilitySaving(false);
+      setDiscontinuationStep("");
+    }
+  }
+
   async function handleAvailabilityModifierChange(
     modifier: ShopifyAvailabilityModifier
   ) {
+    if (modifier === "discontinued") {
+      if (!cannotDiscontinue) setDiscontinuationStep("confirm");
+      return;
+    }
     if (
-      modifier === "discontinued" ||
       !productDetails ||
       isShopifyAvailabilitySaving ||
       isFollowUpSaving
@@ -2488,7 +2528,7 @@ export function NotesModal({
                           : option.status === shopifyAvailabilityModifier
                       }
                       disabled={
-                        isDiscontinuedOption ||
+                        (isDiscontinuedOption && cannotDiscontinue) ||
                         isShopifyDiscontinued ||
                         !productDetails ||
                         isShopifyAvailabilitySaving ||
@@ -2508,11 +2548,11 @@ export function NotesModal({
                   className={[
                     "shopify-availability-button",
                     "availability-no-eta",
-                    followUpNoEta ? "active" : ""
+                    followUpNoEta && !isShopifyDiscontinued ? "active" : ""
                   ]
                     .filter(Boolean)
                     .join(" ")}
-                  aria-pressed={followUpNoEta}
+                  aria-pressed={followUpNoEta && !isShopifyDiscontinued}
                   title={builtToOrderVendor ? "Turn off BTO in each vendor's edit menu to allow No ETA." : "No ETA"}
                   disabled={
                     (Boolean(builtToOrderVendor) && !followUpNoEta) ||
@@ -2530,6 +2570,40 @@ export function NotesModal({
                 </button>
               </div>
 
+              {discontinuationStep === "confirm" && (
+                <div className="discontinuation-notice" role="group" aria-label="Confirm discontinuation">
+                  <strong>Permanently discontinue {productDetails?.sku}?</strong>
+                  <p>StockBridge will set Shopify to Discontinued when DPP Warehouse Qty
+                    is zero and no active stock PO contains this SKU. Checks run now and
+                    nightly. You can’t undo this request.</p>
+                  <div className="discontinuation-actions">
+                    <button type="button" onClick={() => setDiscontinuationStep("")}>Cancel</button>
+                    <button type="button" disabled={cannotDiscontinue} onClick={confirmDiscontinuation}>
+                      Confirm discontinuation
+                    </button>
+                  </div>
+                </div>
+              )}
+              {pendingDiscontinuation && !isShopifyDiscontinued && (
+                <div className="discontinuation-notice" role="status">
+                  <strong>Discontinuation pending</strong>
+                  {pendingDiscontinuation.error && <p>{pendingDiscontinuation.error}.</p>}
+                  {pendingDiscontinuation.warehouseQty !== null && (
+                    <p>DPP Warehouse Qty {formatStockQuantity(pendingDiscontinuation.warehouseQty)}
+                      {pendingDiscontinuation.stockOrders.length > 0
+                        ? ` · Active stock POs ${pendingDiscontinuation.stockOrders.join(", ")}`
+                        : " · No active stock POs"}</p>
+                  )}
+                  <p>{pendingDiscontinuation.checkedAt
+                    ? `Last checked ${new Date(pendingDiscontinuation.checkedAt).toLocaleString()}. `
+                    : "Waiting for the first check. "}StockBridge checks nightly.</p>
+                </div>
+              )}
+              {isShopifyDiscontinued && (
+                <p className="shopify-availability-note" role="status">
+                  Permanently discontinued. StockBridge has stopped managing availability.
+                </p>
+              )}
               {shouldShowBuiltToOrderLeadTime && (
                 <label className="built-to-order-lead-time">
                   <span>Lead time</span>
@@ -2538,7 +2612,7 @@ export function NotesModal({
                     value={builtToOrderLeadTimeValue}
                     placeholder="4-6 weeks"
                     readOnly={Boolean(builtToOrderVendor)}
-                    disabled={isBuiltToOrderLeadTimeSaving}
+                    disabled={isBuiltToOrderLeadTimeSaving || checkingDiscontinuation}
                     onBlur={() => {
                       void saveBuiltToOrderLeadTime();
                     }}
@@ -2556,7 +2630,9 @@ export function NotesModal({
               )}
 
               {isShopifyAvailabilitySaving && (
-                <p className="shopify-availability-note">Updating Shopify...</p>
+                <p className="shopify-availability-note" role="status">
+                  {checkingDiscontinuation ? "Checking DPP Warehouse and active stock POs…" : "Updating Shopify..."}
+                </p>
               )}
 
               {!isShopifyAvailabilitySaving && shopifyAvailabilityStatus && (
@@ -2572,7 +2648,7 @@ export function NotesModal({
               </h3>
             </div>
 
-            {!isKitParent && (
+            {!isKitParent && !isShopifyDiscontinued && (
               <div className="vendor-add-control">
                 <input
                   type="search"
@@ -2582,7 +2658,7 @@ export function NotesModal({
                   aria-label="Add Vendor"
                   aria-controls={vendorAddResultsId}
                   aria-expanded={isVendorSearchOpen}
-                  disabled={!productDetails || isProductDetailsLoading || isVendorAssigning}
+                  disabled={!productDetails || isProductDetailsLoading || isVendorAssigning || checkingDiscontinuation}
                   onChange={(event) => {
                     setVendorSearchInput(event.target.value);
                     setVendorAssignStatus("");
@@ -2639,6 +2715,13 @@ export function NotesModal({
             ) : (
               <ul className="assigned-vendors-list">
                 {visibleAssignedVendors.map((vendor) => {
+                  if (isShopifyDiscontinued) {
+                    return (
+                      <li className="assigned-vendor-item" key={vendor.vendorProductId}>
+                        <span className="assigned-vendor-name">{vendor.name}</span>
+                      </li>
+                    );
+                  }
                   const stockEnabled = vendor.quantity > 0;
                   const canEditStock = canUpdateVendorStock(vendor);
                   const displayQuantity =
@@ -2660,7 +2743,7 @@ export function NotesModal({
                       ? `Current sheet quantity: ${formattedQuantity}. ${formatAutoInventoryUpdateTitle(vendor)}`
                       : `Current quantity: ${formattedQuantity}`;
                   const isPending = Boolean(
-                    pendingVendorStock[vendor.vendorProductId]
+                    pendingVendorStock[vendor.vendorProductId] || checkingDiscontinuation
                   );
 
                   return (
@@ -2770,6 +2853,7 @@ export function NotesModal({
                             <button
                               type="button"
                               className="vendor-product-details-button"
+                              disabled={checkingDiscontinuation}
                               aria-label={`Edit SKU and cost for ${vendor.name}`}
                               aria-expanded={openVendorDetailsId === vendor.vendorProductId}
                               title="Vendor product details"
@@ -3032,7 +3116,7 @@ export function NotesModal({
             <div className="notes-panel-header">
               <div>
                 <h3>Notes</h3>
-                {followUpDate && (
+                {followUpDate && !isShopifyDiscontinued && (
                   <p className="follow-up-current">
                     Follow up: {formatFollowUpDate(followUpDate)}
                   </p>
@@ -3052,7 +3136,7 @@ export function NotesModal({
                 <button
                   type="button"
                   className="stock-check-visibility-button"
-                  disabled={!productDetails || isStockCheckVisibilitySaving}
+                  disabled={!productDetails || isStockCheckVisibilitySaving || isShopifyDiscontinued}
                   aria-label={productDetails?.hiddenFromStockCheck
                     ? "Show in Stock Check"
                     : "Hide from Stock Check"}
@@ -3081,7 +3165,7 @@ export function NotesModal({
                 <button
                   type="button"
                   className="follow-up-button"
-                  disabled={isProductRefreshing}
+                  disabled={isProductRefreshing || checkingDiscontinuation}
                   onClick={handleRefreshProduct}
                 >
                   {isProductRefreshing ? "Refreshing..." : "Refresh"}
@@ -3089,6 +3173,7 @@ export function NotesModal({
                 <button
                   type="button"
                   className="follow-up-button"
+                  disabled={isShopifyDiscontinued || checkingDiscontinuation}
                   onClick={() => setIsFollowUpPickerOpen((isOpen) => !isOpen)}
                 >
                   Follow Up
@@ -3096,7 +3181,7 @@ export function NotesModal({
               </div>
             </div>
 
-            {isFollowUpPickerOpen && (
+            {isFollowUpPickerOpen && !isShopifyDiscontinued && (
               <div className="follow-up-picker">
                 <input
                   ref={followUpInputRef}

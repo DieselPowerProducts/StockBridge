@@ -150,7 +150,7 @@ test("keeps discontinued when duplicate Shopify variants disagree", () => {
   ]);
 });
 
-test("rejects attempts to set discontinued through StockBridge", async () => {
+test("rejects attempts to bypass the stock checks via ordinary availability writes", async () => {
   await assert.rejects(
     updateProductAvailability({
       sku: "SKU-DISCONTINUED",
@@ -158,6 +158,6 @@ test("rejects attempts to set discontinued through StockBridge", async () => {
     }),
     (error) =>
       error?.statusCode === 409 &&
-      /read-only in StockBridge/.test(error.message)
+      /check SKU Nexus/.test(error.message)
   );
 });

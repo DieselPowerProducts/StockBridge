@@ -85,10 +85,35 @@ async function initializeSchema() {
         ALTER TABLE product_shopify_availability_state
         ADD COLUMN IF NOT EXISTS build_to_order_lead_time_override TEXT
       `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS discontinued_product_sku_idx
+        ON product_shopify_availability_state (upper(sku))
+        WHERE availability_status = 'discontinued'
+      `;
     })();
   }
 
   return schemaReady;
+}
+
+async function isDiscontinued(sku) {
+  assertSku(sku);
+  await initializeSchema();
+  const sql = getSql();
+  const rows = await sql`
+    SELECT 1 FROM product_shopify_availability_state
+    WHERE upper(sku) = upper(${normalizeSku(sku)}) AND availability_status = 'discontinued'
+    LIMIT 1
+  `;
+  return rows.length > 0;
+}
+
+async function assertNotDiscontinued(sku) {
+  if (await isDiscontinued(sku)) {
+    const error = new Error("This SKU is permanently discontinued.");
+    error.statusCode = 409;
+    throw error;
+  }
 }
 
 async function getAvailabilityStatusForSku(sku) {
@@ -101,6 +126,8 @@ async function getAvailabilityStatusForSku(sku) {
     SELECT availability_status
     FROM product_shopify_availability_state
     WHERE sku = ${safeSku}
+       OR (upper(sku) = upper(${safeSku}) AND availability_status = 'discontinued')
+    ORDER BY (availability_status = 'discontinued') DESC
     LIMIT 1
   `;
 
@@ -267,11 +294,16 @@ async function getAvailabilityStatusesForSkus(skus) {
   const skuJson = JSON.stringify(safeSkus);
   const rows = await sql.query(
     `
-      SELECT sku, availability_status
-      FROM product_shopify_availability_state
-      WHERE sku IN (
-        SELECT jsonb_array_elements_text($1::jsonb)
-      )
+      WITH requested AS (SELECT jsonb_array_elements_text($1::jsonb) AS sku)
+      SELECT requested.sku,
+        CASE WHEN discontinued.sku IS NOT NULL THEN 'discontinued'
+             ELSE state.availability_status END AS availability_status
+      FROM requested
+      LEFT JOIN product_shopify_availability_state state ON state.sku = requested.sku
+      LEFT JOIN product_shopify_availability_state discontinued
+        ON upper(discontinued.sku) = upper(requested.sku)
+       AND discontinued.availability_status = 'discontinued'
+      WHERE state.sku IS NOT NULL OR discontinued.sku IS NOT NULL
     `,
     [skuJson]
   );
@@ -341,6 +373,7 @@ async function setAvailabilityStatus({
             ELSE product_shopify_availability_state.build_to_order_lead_time
           END,
         updated_at = now()
+    WHERE product_shopify_availability_state.availability_status <> 'discontinued'
     RETURNING availability_status, availability_modifier
   `;
 
@@ -487,6 +520,7 @@ async function setAvailabilityStatuses(records) {
                 ELSE product_shopify_availability_state.build_to_order_lead_time
               END,
             updated_at = now()
+        WHERE product_shopify_availability_state.availability_status <> 'discontinued'
         RETURNING sku, availability_status
       `,
       [
@@ -544,6 +578,7 @@ async function setBuildToOrderLeadTime({ sku, buildToOrderLeadTime }) {
     SET build_to_order_lead_time_override =
           EXCLUDED.build_to_order_lead_time_override,
         updated_at = now()
+    WHERE product_shopify_availability_state.availability_status <> 'discontinued'
     RETURNING COALESCE(build_to_order_lead_time_override, '') AS build_to_order_lead_time
   `;
 
@@ -551,6 +586,8 @@ async function setBuildToOrderLeadTime({ sku, buildToOrderLeadTime }) {
 }
 
 module.exports = {
+  isDiscontinued,
+  assertNotDiscontinued,
   restoreBackorderAfterVendorBtoOff,
   restoreBuiltToOrderAfterNoEta,
   getAvailabilityModifierForSku,

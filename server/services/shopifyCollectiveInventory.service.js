@@ -309,14 +309,26 @@ async function getStatesForProductIds(productIds) {
 
 async function syncCollectiveInventory({ reason = "manual", dryRun = false } = {}) {
   const syncStamp = new Date().toISOString();
-  const records = await shopifyService.getTrackedCollectiveInventory();
+  const tracked = await shopifyService.getTrackedCollectiveInventory();
 
-  if (records.length === 0) {
+  if (tracked.length === 0) {
     throw new Error(
       "Shopify returned no active, tracked Collective inventory. The existing Collective state was left unchanged."
     );
   }
 
+  const statuses = await shopifyAvailabilityStateService.getAvailabilityStatusesForSkus(
+    tracked.map(({ sku }) => sku)
+  );
+  const records = tracked.filter((item) =>
+    !item.hasDiscontinuedAvailability && statuses.get(item.sku) !== "discontinued"
+  );
+  if (!dryRun) {
+    await shopifyAvailabilityStateService.setAvailabilityStatuses(
+      tracked.filter((item) => item.hasDiscontinuedAvailability)
+        .map(({ sku }) => ({ sku, availability: "discontinued" }))
+    );
+  }
   const catalogMatches = await getCatalogMatches(records);
   const matchedSkuKeys = new Set(
     catalogMatches.map((row) => normalizeSku(row.collective.sku).toUpperCase())
@@ -360,7 +372,8 @@ async function syncCollectiveInventory({ reason = "manual", dryRun = false } = {
       availability: row.collective.availability
     }))
     .filter(
-      (record) => currentAvailabilityBySku.get(record.sku) !== record.availability
+      (record) => currentAvailabilityBySku.get(record.sku) !== "discontinued" &&
+        currentAvailabilityBySku.get(record.sku) !== record.availability
     );
   let vendorUpdateResults = [];
   let shopifyMetafields = {

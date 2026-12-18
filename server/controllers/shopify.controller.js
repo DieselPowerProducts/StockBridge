@@ -2,6 +2,15 @@ const shopifyService = require("../services/shopify.service");
 const shopifyAvailabilityQueueService = require("../services/shopifyAvailabilityQueue.service");
 const productsService = require("../services/products.service");
 const catalogService = require("../services/catalog.service");
+const discontinuations = require("../services/productDiscontinuation.service");
+
+async function discontinueProduct(req, res, next) {
+  try {
+    res.send(await discontinuations.requestDiscontinuation(req.body?.sku));
+  } catch (error) {
+    next(error);
+  }
+}
 
 async function assertBuiltToOrderAvailabilityAllowed(sku, availability) {
   const normalizedAvailability = String(availability || "")
@@ -119,6 +128,7 @@ async function syncAvailabilityStateFromShopify(req, res, next) {
 }
 
 module.exports = {
+  discontinueProduct,
   resolveOrder,
   syncAvailabilityStateFromShopify,
   updateProductAvailability

@@ -129,7 +129,7 @@ export function StockCheckBrandView({
           ) ? followUpOverrides[product.sku.toUpperCase()] || "" : product.followUpDate,
           vendorEmailSent: product.vendorEmailSent || emailedSkus.has(product.sku.toUpperCase())
         }))
-        .filter((product) => !product.hiddenFromStockCheck &&
+        .filter((product) => product.availability !== "Discontinued" && !product.hiddenFromStockCheck &&
           (product.availability !== "Available" || Boolean(product.followUpDate)))
     })), [groups, search, productStockUpdate, followUpOverrides, emailedSkus]);
 

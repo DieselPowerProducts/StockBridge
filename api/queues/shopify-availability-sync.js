@@ -36,6 +36,13 @@ function getMessageTarget(message) {
 }
 
 async function processQueueMessage(message, metadata = {}) {
+  if (message?.kind === "check-discontinuation") {
+    const { processDiscontinuation } = require("../../server/services/productDiscontinuation.service");
+    if (!message.sku || !/^\d{4}-\d{2}-\d{2}$/.test(message.night)) {
+      throw new Error("Invalid nightly discontinuation message.");
+    }
+    return processDiscontinuation(message.sku, message.night);
+  }
   const target = getMessageTarget(message);
   const result =
     await shopifyAvailabilityQueueService.processDueAvailabilitySyncs(target);

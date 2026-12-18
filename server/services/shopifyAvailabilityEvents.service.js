@@ -74,7 +74,14 @@ async function publishAvailabilitySyncWake({
   };
 }
 
+async function publishDiscontinuationCheck({ sku, night }) {
+  return getQueue().send(topicName, { kind: "check-discontinuation", sku, night }, {
+    retentionSeconds: 24 * 60 * 60
+  });
+}
+
 module.exports = {
+  publishDiscontinuationCheck,
   publishAvailabilitySyncWake,
   topicName,
   _test: {

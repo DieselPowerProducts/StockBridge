@@ -4081,6 +4081,55 @@ body:has(.notes-popup-page),
   font-size: 12px;
 }
 
+.notes-modal-content .discontinuation-notice {
+  background: #332e23;
+  border-left: 3px solid #c4984c;
+  color: #efe5cf;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  padding: 9px 12px;
+}
+
+.discontinuation-notice strong {
+  color: #ffdc97;
+}
+
+.discontinuation-notice p {
+  margin: 3px 0 0;
+}
+
+.discontinuation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 9px;
+}
+
+.discontinuation-actions button {
+  background: #293238;
+  border: 1px solid #596a74;
+  border-radius: 4px;
+  color: #edf3f2;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  padding: 6px 10px;
+}
+
+.discontinuation-actions button:hover:not(:disabled) {
+  filter: brightness(1.2);
+}
+
+.discontinuation-actions button:last-child,
+.availability-badge.availability-discontinued,
+.notes-modal-content .shopify-availability-modifiers button.active.availability-discontinued {
+  background: #502e32;
+  border-color: #bc7179;
+  color: #ffd5d8;
+}
+
 .notes-modal-content .assigned-vendors-heading h3,
 .notes-modal-content .notes-panel-header h3 {
   color: #eef3f2;

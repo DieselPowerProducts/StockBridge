@@ -48,6 +48,7 @@ function addDaysToDateText(value: string, days: number) {
 }
 
 function matchesStockCheckFilter(product: Product, sort: StockCheckSort) {
+  if (product.availability === "Discontinued") return false;
   const followUpDate = product.followUpDate || "";
   const isStockCheckProduct =
     product.availability !== "Available" || Boolean(followUpDate);

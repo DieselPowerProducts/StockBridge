@@ -5,6 +5,7 @@ import {
   updateVendorSettings
 } from "../../services/api";
 import type {
+  ProductStockUpdate,
   VendorDetails,
   VendorProduct,
   VendorSummary
@@ -15,6 +16,7 @@ import { VendorsTable } from "./VendorsTable";
 
 type VendorsPageProps = {
   selectedVendor: string;
+  productStockUpdate: ProductStockUpdate | null;
   onBackToVendors: () => void;
   onOpenNotes: (sku: string) => void;
   onSelectVendor: (vendor: string) => void;
@@ -24,6 +26,7 @@ const pageSize = 30;
 
 export function VendorsPage({
   selectedVendor,
+  productStockUpdate,
   onBackToVendors,
   onOpenNotes,
   onSelectVendor
@@ -126,6 +129,17 @@ export function VendorsPage({
       ignore = true;
     };
   }, [selectedVendor, productCurrentPage, productRefreshNonce, productSearchQuery]);
+
+  // Vendor quantities differ from aggregate product stock. Only a permanent
+  // discontinuation overrides the vendor row regardless of its own quantity.
+  useEffect(() => {
+    if (productStockUpdate?.availability !== "Discontinued") return;
+    setProducts((rows) => rows.map((row) =>
+      row.sku === productStockUpdate.sku
+        ? { ...row, availability: "Discontinued", qtyAvailable: 0 }
+        : row
+    ));
+  }, [productStockUpdate]);
 
   async function saveVendorDetails(nextBuiltToOrder: boolean, nextBuildTime: string) {
     if (!selectedVendor) return;

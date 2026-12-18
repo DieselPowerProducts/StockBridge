@@ -71,7 +71,7 @@ async function enqueueAvailabilitySync({
   delaySeconds = defaultDelaySeconds
 }) {
   assertSku(sku);
-  await initializeSchema();
+  await Promise.all([initializeSchema(), shopifyAvailabilityStateService.initializeSchema()]);
 
   const sql = getSql();
   const safeSku = normalizeSku(sku);
@@ -92,10 +92,13 @@ async function enqueueAvailabilitySync({
       process_after,
       source
     )
-    VALUES (
+    SELECT
       ${safeSku},
       now() + (${safeDelaySeconds} * INTERVAL '1 second'),
       ${safeSource}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM product_shopify_availability_state
+      WHERE upper(sku) = upper(${safeSku}) AND availability_status = 'discontinued'
     )
     ON CONFLICT (sku) DO UPDATE
     SET process_after = EXCLUDED.process_after,
@@ -149,7 +152,7 @@ async function removeAvailabilitySync(sku, { revision = null } = {}) {
     safeRevision === null
       ? await sql`
           DELETE FROM shopify_availability_sync_queue
-          WHERE sku = ${safeSku}
+          WHERE upper(sku) = upper(${safeSku})
           RETURNING sku
         `
       : await sql.query(
@@ -187,6 +190,10 @@ async function enqueueNightlyReconciliation() {
       ON lower(state.sku) = lower(product.sku)
     WHERE lower(COALESCE(product.state, 'Active')) = 'active'
       AND COALESCE(state.availability_status, '') <> 'discontinued'
+      AND NOT EXISTS (
+        SELECT 1 FROM product_shopify_availability_state terminal
+        WHERE upper(terminal.sku) = upper(product.sku) AND terminal.availability_status = 'discontinued'
+      )
       AND (
         state.availability_status <> 'in_stock'
         OR COALESCE(state.availability_modifier, '') <> ''
@@ -284,6 +291,10 @@ async function enqueueVendorReconciliation(vendorId) {
       WHERE vendor_product.vendor_id = $1
         AND vendor_product.status = 1
         AND lower(COALESCE(product.state, 'Active')) = 'active'
+        AND NOT EXISTS (
+          SELECT 1 FROM product_shopify_availability_state terminal
+          WHERE upper(terminal.sku) = upper(product.sku) AND terminal.availability_status = 'discontinued'
+        )
       ON CONFLICT (sku) DO UPDATE
       SET process_after = EXCLUDED.process_after,
           source = EXCLUDED.source,

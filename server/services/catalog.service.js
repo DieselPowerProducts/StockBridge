@@ -3,6 +3,7 @@ const followUpsService = require("./followUps.service");
 const kitQuickShipService = require("./kitQuickShip.service");
 const shopifyAvailabilityQueueService = require("./shopifyAvailabilityQueue.service");
 const shopifyAvailabilityStateService = require("./shopifyAvailabilityState.service");
+const discontinuations = require("./productDiscontinuation.service");
 const shopifyCollectiveInventoryService = require("./shopifyCollectiveInventory.service");
 const skunexus = require("./skunexus.service");
 const stockCheckEmailsService = require("./stockCheckEmails.service");
@@ -272,6 +273,7 @@ function getProductAvailabilityOverride(
     return "";
   }
 
+  if (shopifyAvailabilityBySku.get(safeSku) === "discontinued") return "Discontinued";
   if (Number(qtyAvailable || 0) > 0) {
     return "Available";
   }
@@ -306,7 +308,8 @@ function getEffectiveQtyAvailable(
   productsBySku,
   qtyCache = new Map(),
   visiting = new Set(),
-  productVendorAvailability = null
+  productVendorAvailability = null,
+  shopifyAvailabilityBySku = new Map()
 ) {
   const safeSku = String(sku || "").trim();
 
@@ -314,6 +317,7 @@ function getEffectiveQtyAvailable(
     return 0;
   }
 
+  if (shopifyAvailabilityBySku.get(safeSku) === "discontinued") return 0;
   if (qtyCache.has(safeSku)) {
     return qtyCache.get(safeSku);
   }
@@ -371,7 +375,8 @@ function getEffectiveQtyAvailable(
       productsBySku,
       qtyCache,
       visiting,
-      productVendorAvailability
+      productVendorAvailability,
+      shopifyAvailabilityBySku
     );
 
     return Math.floor(childQty / requiredQty);
@@ -436,6 +441,7 @@ function getEffectiveAvailability(
     return "Backorder";
   }
 
+  if (shopifyAvailabilityBySku.get(safeSku) === "discontinued") return "Discontinued";
   if (availabilityCache.has(safeSku)) {
     return availabilityCache.get(safeSku);
   }
@@ -453,7 +459,8 @@ function getEffectiveAvailability(
     productsBySku,
     new Map(),
     new Set(),
-    productVendorAvailability
+    productVendorAvailability,
+    shopifyAvailabilityBySku
   );
   const isKitWithComponents = Boolean(product.is_kit && product.relatedProduct.length > 0);
   const availabilityOverride = getProductAvailabilityOverride(
@@ -500,7 +507,8 @@ function getEffectiveAvailability(
       productsBySku,
       new Map(),
       new Set(),
-      productVendorAvailability
+      productVendorAvailability,
+      shopifyAvailabilityBySku
     );
     const childAvailability = getEffectiveAvailability(
       child.sku,
@@ -512,6 +520,7 @@ function getEffectiveAvailability(
       buildToOrderLeadTimeBySku
     );
 
+    if (childAvailability === "Discontinued") return "Backorder";
     if (childQtyAvailable >= requiredQty) {
       return "Available";
     }
@@ -1284,6 +1293,7 @@ async function queryVendorProductsByProductId(productId) {
 }
 
 async function queryActiveVendorProductsByVendorId(vendorId) {
+  await shopifyAvailabilityStateService.initializeSchema();
   const sql = getSql();
   return sql`
     SELECT
@@ -1299,7 +1309,11 @@ async function queryActiveVendorProductsByVendorId(vendorId) {
       vp.pending_price_source_url,
       vp.pending_price_updated_at,
       p.sku AS product_sku,
-      p.name AS product_name
+      p.name AS product_name,
+      EXISTS (
+        SELECT 1 FROM product_shopify_availability_state state
+        WHERE upper(state.sku) = upper(p.sku) AND state.availability_status = 'discontinued'
+      ) AS discontinued
     FROM catalog_vendor_products vp
     JOIN catalog_products p
       ON p.product_id = vp.product_id
@@ -1871,7 +1885,8 @@ function mapProduct(
     productsBySku,
     qtyCache,
     new Set(),
-    productVendorAvailability
+    productVendorAvailability,
+    shopifyAvailabilityBySku
   );
   const availability = isKit
     ? getEffectiveAvailability(
@@ -2075,6 +2090,9 @@ function mapProductAvailabilityToShopifyStatus(
   savedAvailabilityStatus,
   availabilityModifier = ""
 ) {
+  if (savedAvailabilityStatus === "discontinued" || product.availability === "Discontinued") {
+    return "discontinued";
+  }
   if (product.availability === "Available") {
     return "in_stock";
   }
@@ -2178,7 +2196,7 @@ async function buildShopifyAvailabilityRecords(rows) {
     ])
   );
 
-  return rows.map((row) => {
+  return rows.filter((row) => shopifyAvailabilityBySku.get(row.sku) !== "discontinued").map((row) => {
     const product = mapProduct(row, productVendorAvailability, followUpsBySku, {
       ...productGraph,
       shopifyAvailabilityBySku,
@@ -2255,7 +2273,8 @@ function buildKitChildProducts(
       productGraph.productsBySku,
       productGraph.qtyCache,
       new Set(),
-      productVendorAvailability
+      productVendorAvailability,
+      shopifyAvailabilityBySku
     );
     const availability = getEffectiveAvailability(
       child.sku,
@@ -3739,14 +3758,16 @@ async function getProductDetails(sku) {
     warehouseStock,
     followUpInfo,
     parentKits,
-    hiddenFromStockCheck
+    hiddenFromStockCheck,
+    pendingDiscontinuation
   ] = await Promise.all([
     buildProductGraph([product]),
     queryVendorProductsByProductId(product.id),
     queryWarehouseStockByProductId(product.id),
     followUpsService.getFollowUpInfoForSku(safeSku),
     getProductParentKitsForSku(safeSku),
-    stockCheckVisibilityService.isHidden(safeSku)
+    stockCheckVisibilityService.isHidden(safeSku),
+    discontinuations.getPending(product.sku)
   ]);
   const productNode =
     productGraph.productsBySku.get(product.sku || safeSku) || normalizeProductNode(product);
@@ -3779,7 +3800,8 @@ async function getProductDetails(sku) {
         productGraph.productsBySku,
         productGraph.qtyCache,
         new Set(),
-        productVendorAvailability
+        productVendorAvailability,
+        shopifyAvailabilityBySku
       )
     : 0;
   const availability = productNode
@@ -3867,7 +3889,8 @@ async function getProductDetails(sku) {
         quantity: Number(vendorProduct.quantity || 0),
         stockSource: "vendor",
         stockType: "VENDOR",
-        canUpdateStock: !settings?.builtToOrder || Boolean(vendorProduct.built_to_order_disabled),
+        canUpdateStock: shopifyAvailabilityStatus !== "discontinued" &&
+          (!settings?.builtToOrder || Boolean(vendorProduct.built_to_order_disabled)),
         builtToOrder: Boolean(settings?.builtToOrder) && !vendorProduct.built_to_order_disabled,
         vendorBuiltToOrder: Boolean(settings?.builtToOrder),
         buildTime: String(settings?.buildTime || ""),
@@ -3920,6 +3943,7 @@ async function getProductDetails(sku) {
     followUpDate: followUpInfo.followUpDate,
     followUpNoEta: followUpInfo.followUpNoEta,
     hiddenFromStockCheck,
+    pendingDiscontinuation: shopifyAvailabilityStatus === "discontinued" ? null : pendingDiscontinuation,
     shopifyAvailabilityStatus,
     shopifyAvailabilityModifier,
     builtToOrderLeadTime,
@@ -4304,7 +4328,8 @@ async function listVendorProducts(vendorId, queryParams = {}) {
     ...pageResult,
     vendor,
     data: pageResult.data.map((row) => {
-      const qtyAvailable = Number(row.qty_available || 0);
+      const discontinued = shopifyAvailabilityBySku.get(row.product_sku || row.sku || row.label || "") === "discontinued";
+      const qtyAvailable = discontinued ? 0 : Number(row.qty_available || 0);
 
       return {
         id: row.product_id || row.vendor_product_id,

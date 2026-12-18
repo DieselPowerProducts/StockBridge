@@ -1,5 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const availabilityState = require("./shopifyAvailabilityState.service");
+test.beforeEach((t) => {
+  t.mock.method(availabilityState, "initializeSchema", async () => {});
+});
 const {
   getRetryDelaySeconds
 } = require("./shopifyAvailabilityQueue.service");

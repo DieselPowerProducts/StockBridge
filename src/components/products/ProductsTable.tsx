@@ -9,6 +9,7 @@ type ProductsTableProps = {
 };
 
 function getAvailabilityClass(product: Product) {
+  if (product.availability === "Discontinued") return "availability-discontinued";
   if (product.availability === "Available") {
     return "availability-available";
   }

@@ -12,6 +12,10 @@ const stockCheckEmailsService = require("./stockCheckEmails.service");
 const vendorsService = require("./vendors.service");
 const shopifyAvailabilityStateService = require("./shopifyAvailabilityState.service");
 
+test.beforeEach((t) => {
+  t.mock.method(shopifyAvailabilityStateService, "assertNotDiscontinued", async () => {});
+});
+
 for (const noEta of [true, "true", "1"]) {
   test(`blocks No ETA (${noEta}) while any assigned vendor has BTO enabled`, async (t) => {
     t.mock.method(catalogService, "getProductDetails", async () => ({ vendors: [
@@ -187,6 +191,7 @@ for (const builtToOrder of [true, false]) {
       sku: "TEST-123", vendors: [{ id: "vendor-1", vendorProductId: "vp-1", quantity, builtToOrder }]
     }));
     t.mock.method(catalogService, "updateCatalogVendorProductQuantity", async () => assignment);
+    t.mock.method(catalogService, "getParentKitSkusForSku", async () => []);
     t.mock.method(catalogService, "clearCaches", () => {});
     const enqueue = t.mock.method(queueService, "enqueueAvailabilitySync", async () => ({}));
     const imported = t.mock.method(skunexus, "multipart", async (url, options) => {

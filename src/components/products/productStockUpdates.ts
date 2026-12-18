@@ -9,7 +9,7 @@ export function applyProductStockUpdate(
   }
 
   return products.map((product) =>
-    product.sku === productStockUpdate.sku
+    product.sku === productStockUpdate.sku && product.availability !== "Discontinued"
       ? {
           ...product,
           qtyAvailable: productStockUpdate.qtyAvailable,

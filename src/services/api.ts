@@ -685,6 +685,14 @@ export function denyPriceAudit(vendorProductId: string) {
   );
 }
 
+export function discontinueProduct(sku: string) {
+  return request<ProductDetails>("/shopify/products/discontinue", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sku })
+  });
+}
+
 export function updateShopifyProductAvailability({
   availability,
   availabilityModifier,

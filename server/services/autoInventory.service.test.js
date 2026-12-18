@@ -765,7 +765,7 @@ test("does not clear a shared vendor SKU exception while another product disagre
   ]);
 });
 
-test("does not apply a row removed from a sheet review", async () => {
+test("does not apply excluded rows or products discontinued after the review", async () => {
   const productUpdatesPath = require.resolve(
     "./vendorAutoInventoryProductUpdates.service"
   );
@@ -794,6 +794,13 @@ test("does not apply a row removed from a sheet review", async () => {
           product_id: "product-1",
           product_sku: "DPP-100",
           quantity: 0
+        },
+        {
+          id: "vp-discontinued",
+          product_id: "product-2",
+          product_sku: "DPP-200",
+          quantity: 0,
+          discontinued: true
         }
       ]
     }
@@ -820,6 +827,14 @@ test("does not apply a row removed from a sheet review", async () => {
           currentQuantity: 0,
           proposedQuantity: 999999,
           selected: false
+        },
+        {
+          rowNumber: 3,
+          vendorProductId: "vp-discontinued",
+          productSku: "DPP-200",
+          currentQuantity: 0,
+          proposedQuantity: 999999,
+          selected: true
         }
       ],
       setStatus: async (_auditId, status) => {
@@ -861,7 +876,7 @@ test("does not apply a row removed from a sheet review", async () => {
 
     assert.equal(quantityWrites, 0);
     assert.equal(result.applied, 0);
-    assert.equal(result.skipped, 1);
+    assert.equal(result.skipped, 2);
     assert.deepEqual(managedUpdates[0].updates, []);
     assert.deepEqual(statuses, ["applying", "applied"]);
   } finally {

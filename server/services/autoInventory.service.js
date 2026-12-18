@@ -818,10 +818,9 @@ async function stageSheetAttachment({ settings, attachment, message }) {
     };
   }
 
-  const vendorProducts =
-    await catalogService.getActiveCatalogVendorProductsByVendorId(
-      settings.vendorId
-    );
+  const vendorProducts = (await catalogService.getActiveCatalogVendorProductsByVendorId(
+    settings.vendorId
+  )).filter((product) => !product.discontinued);
   const previousSheetUpdates =
     await productUpdatesService.getUpdatesForVendorProductIds(
       vendorProducts.map((vendorProduct) => vendorProduct.id)
@@ -1199,10 +1198,9 @@ async function importSheetAttachment({ settings, attachment, message }) {
   const updateErrorSamples = [];
   const followUpErrorSamples = [];
   const sheetSkuKeys = new Set();
-  const vendorProducts =
-    await catalogService.getActiveCatalogVendorProductsByVendorId(
-      settings.vendorId
-    );
+  const vendorProducts = (await catalogService.getActiveCatalogVendorProductsByVendorId(
+    settings.vendorId
+  )).filter((product) => !product.discontinued);
   const vendorProductLookup = buildVendorProductSkuLookup(vendorProducts);
   const stronglyRepresentedVendorProductIds =
     getStronglyRepresentedVendorProductIds(
@@ -1522,6 +1520,11 @@ async function applyStagedInventoryAudit(auditId) {
     }
 
     const vendorProduct = vendorProductsById.get(proposal.vendorProductId);
+
+    if (vendorProduct?.discontinued) {
+      skipped += 1;
+      continue;
+    }
 
     if (!vendorProduct) {
       skipped += 1;

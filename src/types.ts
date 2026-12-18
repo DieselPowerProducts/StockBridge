@@ -66,7 +66,7 @@ export type BackordersResponse = {
   total: number;
 };
 
-export type ProductAvailability = "Available" | "Backorder" | "Built to Order";
+export type ProductAvailability = "Available" | "Backorder" | "Built to Order" | "Discontinued";
 export type ShopifyAvailabilityStatus =
   | "in_stock"
   | "out_of_stock"
@@ -495,6 +495,12 @@ export type ProductDetails = {
   followUpNoEta: boolean;
   hiddenFromStockCheck: boolean;
   shopifyAvailabilityStatus: ShopifyAvailabilityStatus | "";
+  pendingDiscontinuation: {
+    checkedAt: string | null;
+    warehouseQty: number | null;
+    stockOrders: string[];
+    error: string;
+  } | null;
   shopifyAvailabilityModifier: ShopifyAvailabilityModifier | "";
   builtToOrderLeadTime: string;
   childProducts: ProductKitChild[];

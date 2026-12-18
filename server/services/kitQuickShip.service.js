@@ -1,5 +1,6 @@
 const { getSql } = require("../db/neon");
 const shopifyService = require("./shopify.service");
+const availabilityState = require("./shopifyAvailabilityState.service");
 
 let schemaReady;
 
@@ -44,7 +45,7 @@ async function initializeSchema() {
 }
 
 async function getCalculatedKitQuickShipRows() {
-  await initializeSchema();
+  await Promise.all([initializeSchema(), availabilityState.initializeSchema()]);
 
   const sql = getSql();
   return sql`
@@ -61,6 +62,10 @@ async function getCalculatedKitQuickShipRows() {
       WHERE parent.is_kit = TRUE
         AND parent.sku <> ''
         AND lower(COALESCE(parent.state, 'Active')) = 'active'
+        AND NOT EXISTS (
+          SELECT 1 FROM product_shopify_availability_state terminal
+          WHERE upper(terminal.sku) = upper(parent.sku) AND terminal.availability_status = 'discontinued'
+        )
       GROUP BY
         parent.product_id,
         parent.sku,
@@ -71,9 +76,13 @@ async function getCalculatedKitQuickShipRows() {
       SELECT
         lower(sku) AS sku_key,
         product_id
-      FROM catalog_products
+      FROM catalog_products child
       WHERE sku <> ''
         AND lower(COALESCE(state, 'Active')) = 'active'
+        AND NOT EXISTS (
+          SELECT 1 FROM product_shopify_availability_state terminal
+          WHERE upper(terminal.sku) = upper(child.sku) AND terminal.availability_status = 'discontinued'
+        )
     ),
     warehouse_stock AS (
       SELECT
