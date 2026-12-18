@@ -115,6 +115,30 @@ async function publishInboxRecovery({
   });
 }
 
+async function publishSenderScan({
+  mailboxEmail,
+  vendorId,
+  senderEmail,
+  scanId = crypto.randomUUID(),
+  pageToken = ""
+}) {
+  const job = {
+    kind: "sender-scan",
+    mailboxEmail: normalizeText(mailboxEmail, 320).toLowerCase(),
+    vendorId: normalizeText(vendorId, 500),
+    senderEmail: normalizeText(senderEmail, 320).toLowerCase(),
+    scanId: normalizeText(scanId, 100),
+    pageToken: normalizeText(pageToken, 10000)
+  };
+
+  return publishJob({
+    ...job,
+    jobKey: createJobKey(job.kind, [
+      job.mailboxEmail, job.vendorId, job.senderEmail, job.scanId, job.pageToken
+    ])
+  });
+}
+
 async function publishMessage({
   auditId = "",
   mailboxEmail,
@@ -168,6 +192,7 @@ module.exports = {
   publishInboxRecovery,
   publishMessage,
   publishNotificationScan,
+  publishSenderScan,
   topicName,
   _test: {
     canPublishQueueMessages,

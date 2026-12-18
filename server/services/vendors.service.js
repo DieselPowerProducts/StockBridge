@@ -1,4 +1,5 @@
 const catalogService = require("./catalog.service");
+const gmailInventoryService = require("./gmailInventory.service");
 const skunexus = require("./skunexus.service");
 const {
   buildSkuExceptionKeys,
@@ -299,10 +300,24 @@ async function updateVendorAutoInventorySettings(vendorId, settings) {
   const safeVendorId = normalizeRequiredString(vendorId, "Vendor ID is required.");
 
   await catalogService.getVendorDetails(safeVendorId);
+  const previous = await vendorAutoInventorySettingsService.getSettings(safeVendorId);
   const savedSettings = await vendorAutoInventorySettingsService.saveSettings(
     safeVendorId,
     settings
   );
+  let senderScanStatus = "";
+  if (savedSettings.enabled && savedSettings.senderEmail &&
+      (!previous.enabled || previous.senderEmail !== savedSettings.senderEmail)) {
+    try {
+      const scan = await gmailInventoryService.queueVendorSenderScan(
+        safeVendorId, savedSettings.senderEmail
+      );
+      senderScanStatus = scan.skipped ? "unavailable" : "queued";
+    } catch (error) {
+      console.error("Unable to queue inventory sender scan.", safeVendorId, error.message);
+      senderScanStatus = "unavailable";
+    }
+  }
   const [, lastImportedAt] = await Promise.all([
     removeAutoInventoryUpdatesForSkuExceptions(safeVendorId, savedSettings),
     vendorAutoInventoryImportsService.getLastSuccessfulImportForVendor(safeVendorId)
@@ -310,6 +325,7 @@ async function updateVendorAutoInventorySettings(vendorId, settings) {
 
   return {
     ...savedSettings,
+    senderScanStatus,
     lastImportedAt
   };
 }

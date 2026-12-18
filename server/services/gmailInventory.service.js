@@ -7,6 +7,8 @@ const autoInventoryService = require("./autoInventory.service");
 const autoInventoryAuditsService = require("./vendorAutoInventoryAudits.service");
 const gmailInventoryEventsService = require("./gmailInventoryEvents.service");
 const inventoryAuditService = require("./inventoryAudit.service");
+const importsService = require("./vendorAutoInventoryImports.service");
+const settingsService = require("./vendorAutoInventorySettings.service");
 
 loadLocalEnv();
 
@@ -859,16 +861,22 @@ async function listHistoryPage(oauthClient, startHistoryId, pageToken = "") {
   };
 }
 
-async function listCurrentInboxMessagesPage(oauthClient, pageToken = "") {
+async function listRecentMessagesPage(oauthClient, pageToken = "", senderEmail = "") {
   const lookbackDays = Math.max(
     Number(process.env.AUTO_INVENTORY_LOOKBACK_DAYS || defaultLookbackDays),
     1
   );
   const params = new URLSearchParams({
-    labelIds: "INBOX",
     q: `newer_than:${lookbackDays}d`,
-    maxResults: String(gmailInboxPageSize)
+    maxResults: senderEmail ? "10" : String(gmailInboxPageSize)
   });
+
+  if (senderEmail) {
+    // Include archived inventory sheets, not just mail still in the inbox.
+    params.set("q", `${params.get("q")} from:"${senderEmail}" has:attachment -in:sent -in:drafts`);
+  } else {
+    params.set("labelIds", "INBOX");
+  }
 
   if (pageToken) {
     params.set("pageToken", pageToken);
@@ -923,6 +931,15 @@ function normalizeQueueJob(message) {
 
   if (!job.jobKey || !job.kind || !job.mailboxEmail) {
     throw createHttpError(400, "Invalid Gmail queue job.");
+  }
+
+  if (job.kind === "sender-scan") {
+    job.vendorId = normalizeText(message.vendorId);
+    job.senderEmail = normalizeEmail(message.senderEmail);
+    job.scanId = normalizeText(message.scanId);
+    if (!job.vendorId || !job.scanId || !/^[^"\s@]+@[^"\s@]+$/.test(job.senderEmail)) {
+      throw createHttpError(400, "Invalid Gmail sender scan.");
+    }
   }
 
   return job;
@@ -1171,7 +1188,7 @@ async function processHistoryQueueJob(job) {
 
 async function processInboxRecoveryQueueJob(job) {
   const oauthClient = await getAuthorizedClient();
-  const page = await listCurrentInboxMessagesPage(oauthClient, job.pageToken);
+  const page = await listRecentMessagesPage(oauthClient, job.pageToken);
   const messagesQueued = await publishMessageJobs(
     job.mailboxEmail,
     page.messageIds
@@ -1259,6 +1276,45 @@ async function processGmailMessageQueueJob(job) {
   }
 }
 
+async function scanSenderPage(oauthClient, job) {
+  const page = await listRecentMessagesPage(oauthClient, job.pageToken, job.senderEmail);
+
+  for (const messageId of page.messageIds) {
+    let message;
+    try {
+      message = await getRawMessage(oauthClient, messageId);
+    } catch (error) {
+      if (error.gmailStatus === 404) continue;
+      throw error;
+    }
+
+    const lastImport = await importsService.getLastSuccessfulImportForVendor(job.vendorId);
+    if (lastImport && !(Number(message.internalDate) > Date.parse(lastImport))) {
+      return { matched: false, reason: "already-current" };
+    }
+
+    const result = await autoInventoryService.processInventoryMessageSource({
+      messageUid: messageId,
+      source: decodeRawMessage(message.raw),
+      senderScan: { vendorId: job.vendorId, senderEmail: job.senderEmail }
+    });
+
+    // A duplicate is still the latest matching sheet. Never replay older files.
+    if (result.shouldLabel) {
+      await labelAndArchiveMessage(oauthClient, messageId,
+        getMessageLabelNames({ shouldLabelInventory: true }));
+      return { ...result, matched: true };
+    }
+  }
+
+  if (page.nextPageToken) {
+    await gmailInventoryEventsService.publishSenderScan({
+      ...job, pageToken: page.nextPageToken
+    });
+  }
+  return { matched: false, continued: Boolean(page.nextPageToken) };
+}
+
 async function processQueuedJob(message) {
   const job = normalizeQueueJob(message);
   const expectedEmail = getMailboxEmail();
@@ -1275,6 +1331,14 @@ async function processQueuedJob(message) {
     return processInboxRecoveryQueueJob(job);
   }
 
+  if (job.kind === "sender-scan") {
+    const current = await settingsService.getSettings(job.vendorId);
+    if (!current.enabled || current.senderEmail !== job.senderEmail) {
+      return { matched: false, reason: "settings-changed" };
+    }
+    return scanSenderPage(await getAuthorizedClient(), job);
+  }
+
   if (job.kind === "gmail-message" && job.gmailMessageId) {
     return processGmailMessageQueueJob(job);
   }
@@ -1284,6 +1348,14 @@ async function processQueuedJob(message) {
   }
 
   throw createHttpError(400, "Unsupported Gmail queue job.");
+}
+
+async function queueVendorSenderScan(vendorId, senderEmail) {
+  return gmailInventoryEventsService.publishSenderScan({
+    mailboxEmail: getMailboxEmail(),
+    vendorId,
+    senderEmail
+  });
 }
 
 async function queueInventoryAuditApply(auditId, retryToken = "") {
@@ -1378,6 +1450,7 @@ module.exports = {
   processQueuedJob,
   queueGmailMessageRetry,
   queueInventoryAuditApply,
+  queueVendorSenderScan,
   renewWatch,
   startQueueJob,
   _test: {
@@ -1390,6 +1463,7 @@ module.exports = {
     gmailHistoryIdSqlPattern,
     isHistoryAtOrBeyond,
     normalizeQueueJob,
+    scanSenderPage,
     verifyOAuthState
   }
 };

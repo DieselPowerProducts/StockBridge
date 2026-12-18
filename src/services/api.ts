@@ -956,7 +956,7 @@ export function updateVendorAutoInventorySettings({
   vendorId: string;
   settings: Omit<VendorAutoInventorySettings, "vendorId" | "lastImportedAt">;
 }) {
-  return request<VendorAutoInventorySettings>(
+  return request<VendorAutoInventorySettings & { senderScanStatus: "" | "queued" | "unavailable" }>(
     `/vendors/${encodeURIComponent(vendorId)}/auto-inventory`,
     {
       method: "PUT",

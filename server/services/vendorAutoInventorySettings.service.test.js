@@ -6,6 +6,33 @@ const {
 } = require("./vendorAutoInventorySettings.service");
 const { getSkuMatchKeys } = require("./autoInventorySkuMatcher");
 
+test("saving a changed or newly enabled sender queues one targeted search", async (t) => {
+  const vendors = require("./vendors.service");
+  const settings = require("./vendorAutoInventorySettings.service");
+  const gmail = require("./gmailInventory.service");
+  const imports = require("./vendorAutoInventoryImports.service");
+  let current = { enabled: true, senderEmail: "old@example.com" };
+  t.mock.method(require("./catalog.service"), "getVendorDetails", async () => ({}));
+  t.mock.method(imports, "getLastSuccessfulImportForVendor", async () => "");
+  t.mock.method(settings, "getSettings", async () => current);
+  t.mock.method(settings, "saveSettings", async (_, input) => {
+    current = { ...input, senderEmail: input.senderEmail.trim().toLowerCase() };
+    return current;
+  });
+  const scan = t.mock.method(gmail, "queueVendorSenderScan", async () => ({ skipped: false }));
+  const save = (senderEmail, enabled = true) =>
+    vendors.updateVendorAutoInventorySettings("vendor-1", { enabled, senderEmail });
+
+  assert.equal((await save(" OLD@example.com ")).senderScanStatus, "");
+  assert.equal((await save("New@example.com")).senderScanStatus, "queued");
+  assert.equal((await save("new@example.com")).senderScanStatus, "");
+  assert.equal((await save("next@example.com", false)).senderScanStatus, "");
+  assert.equal((await save("next@example.com")).senderScanStatus, "queued");
+  assert.deepEqual(scan.mock.calls.map((call) => call.arguments), [
+    ["vendor-1", "new@example.com"], ["vendor-1", "next@example.com"]
+  ]);
+});
+
 test("updateSkuExceptions adds one canonical exception and preserves unrelated SKUs", () => {
   assert.deepEqual(
     updateSkuExceptions(

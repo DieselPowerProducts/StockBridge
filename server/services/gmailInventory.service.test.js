@@ -2,6 +2,78 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { _test } = require("./gmailInventory.service");
 
+const senderJob = {
+  kind: "sender-scan", jobKey: "job-1", mailboxEmail: "stock@example.com",
+  vendorId: "vendor-1", senderEmail: "feeds@example.com", scanId: "scan-1"
+};
+const client = { getAccessToken: async () => "mock-token" };
+
+test("sender scans include archived mail and stop at the first matching duplicate", async (t) => {
+  const processed = [];
+  const archived = [];
+  t.mock.method(require("./vendorAutoInventoryImports.service"),
+    "getLastSuccessfulImportForVendor", async () => "");
+  t.mock.method(require("./autoInventory.service"), "processInventoryMessageSource",
+    async ({ messageUid, senderScan }) => {
+      assert.deepEqual(senderScan, { vendorId: "vendor-1", senderEmail: "feeds@example.com" });
+      processed.push(messageUid);
+      return { shouldLabel: messageUid === "duplicate", attachments: 0 };
+    });
+  t.mock.method(global, "fetch", async (url, options) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith("/messages")) {
+      assert.equal(searchParams.has("labelIds"), false);
+      assert.match(searchParams.get("q"), /newer_than:\d+d from:"feeds@example.com" has:attachment/);
+      return Response.json({ messages: [{ id: "other" }, { id: "duplicate" }, { id: "older" }] });
+    }
+    if (pathname.endsWith("/labels")) {
+      const [name] = _test.getMessageLabelNames({ shouldLabelInventory: true });
+      return Response.json({ labels: [{ name, id: "inventory" }] });
+    }
+    if (pathname.endsWith("/modify")) {
+      archived.push(pathname.split("/").at(-2));
+      assert.deepEqual(JSON.parse(options.body), { addLabelIds: ["inventory"], removeLabelIds: ["INBOX"] });
+      return Response.json({});
+    }
+    return Response.json({ raw: "Y3N2", internalDate: "1000" });
+  });
+  await _test.scanSenderPage(client, _test.normalizeQueueJob(senderJob));
+  assert.deepEqual(processed, ["other", "duplicate"]);
+  assert.deepEqual(archived, ["duplicate"]);
+});
+
+test("sender scans continue across pages but never replay pre-import mail", async (t) => {
+  const publish = t.mock.method(require("./gmailInventoryEvents.service"),
+    "publishSenderScan", async () => ({}));
+  t.mock.method(require("./vendorAutoInventoryImports.service"),
+    "getLastSuccessfulImportForVendor", async () => new Date(2000).toISOString());
+  t.mock.method(global, "fetch", async (url) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith("/messages")) {
+      return Response.json(searchParams.get("pageToken")
+        ? { messages: [{ id: "stale" }] } : { nextPageToken: "next" });
+    }
+    return Response.json({ internalDate: "1000" });
+  });
+  await _test.scanSenderPage(client, senderJob);
+  const nextJob = publish.mock.calls[0].arguments[0];
+  assert.deepEqual(nextJob, { ...senderJob, pageToken: "next" });
+  assert.equal((await _test.scanSenderPage(client, nextJob)).reason, "already-current");
+});
+
+test("a superseded sender scan exits before connecting to Gmail", async (t) => {
+  const oldMailbox = process.env.GMAIL_API_USER;
+  process.env.GMAIL_API_USER = senderJob.mailboxEmail;
+  t.after(() => {
+    if (oldMailbox === undefined) delete process.env.GMAIL_API_USER;
+    else process.env.GMAIL_API_USER = oldMailbox;
+  });
+  t.mock.method(require("./vendorAutoInventorySettings.service"), "getSettings",
+    async () => ({ enabled: true, senderEmail: "different@example.com" }));
+  const result = await require("./gmailInventory.service").processQueuedJob(senderJob);
+  assert.equal(result.reason, "settings-changed");
+});
+
 test("decodes Gmail Pub/Sub notification data", () => {
   const data = Buffer.from(
     JSON.stringify({

@@ -13,7 +13,7 @@ type AutoInventorySettingsModalProps = {
   vendorId?: string;
   vendorName?: string;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (message: string) => void;
 };
 
 function formatPhraseText(phrases: string[]) {
@@ -95,7 +95,7 @@ export function AutoInventorySettingsModal({
     setError("");
 
     try {
-      await updateVendorAutoInventorySettings({
+      const saved = await updateVendorAutoInventorySettings({
         vendorId: selectedVendorId,
         settings: {
           enabled: settings.enabled,
@@ -110,7 +110,13 @@ export function AutoInventorySettingsModal({
           outOfStockPhrases: parsePhraseText(outOfStockPhrases)
         }
       });
-      onSaved();
+      if (saved.senderScanStatus === "unavailable") {
+        setError("Settings saved, but the stock check mailbox search could not be queued.");
+        return;
+      }
+      onSaved(saved.senderScanStatus === "queued"
+        ? `Settings saved. Mailbox search queued for the latest inventory sheet from ${saved.senderEmail}.`
+        : "Settings saved.");
       onClose();
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Unable to save settings.");

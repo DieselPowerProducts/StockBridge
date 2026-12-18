@@ -182,6 +182,25 @@ test("Gmail message processing routes shared-sender sheets to the right vendor",
 
     assert.deepEqual(staged.map((item) => item.summary.vendorId), ["randy", "sb"]);
   }, null, { settings: [randy, sb] });
+
+  const scan = (process, csv) => process({
+    messageUid: "archived-message",
+    source: source(csv),
+    senderScan: { vendorId: "sb", senderEmail }
+  });
+  await withStagingHarness(async ({ staged, processInventoryMessageSource }) => {
+    const other = await scan(processInventoryMessageSource, "Sku,Available Qty\nRK-1,3\n");
+    const target = await scan(processInventoryMessageSource, "PART NUMBER,Sum of QTY AVAILABLE\nSB-1,5\n");
+    assert.equal(other.shouldLabel, false);
+    assert.equal(target.shouldLabel, true);
+    assert.deepEqual(staged.map((item) => item.summary.vendorId), ["sb"]);
+  }, null, { settings: [randy, sb] });
+
+  await withStagingHarness(async ({ staged, processInventoryMessageSource }) => {
+    const unrelated = await scan(processInventoryMessageSource, "Invoice,Cost\nABC,99\n");
+    assert.equal(unrelated.shouldLabel, false);
+    assert.equal(staged.length, 0);
+  }, null, { settings: [sb] });
 });
 
 test("remapping a crossed shared-sender sheet is blocked", async () => {

@@ -1637,7 +1637,11 @@ async function applyStagedInventoryAudit(auditId) {
   };
 }
 
-async function processParsedMessageForSettings({ uid, parsed }, settings, senderSettings = []) {
+async function processParsedMessageForSettings(
+  { uid, parsed, requireMatchingHeaders = false },
+  settings,
+  senderSettings = []
+) {
   const senderEmails = getSenderEmails(parsed);
 
   if (!senderEmails.includes(settings.senderEmail)) {
@@ -1664,7 +1668,7 @@ async function processParsedMessageForSettings({ uid, parsed }, settings, sender
   };
 
   for (const attachment of sheetAttachments) {
-    if (senderSettings.length > 1 &&
+    if ((requireMatchingHeaders || senderSettings.length > 1) &&
         !(await matchesConfiguredAttachment(attachment, settings, senderSettings))) {
       continue;
     }
@@ -1702,12 +1706,18 @@ async function processMessageForSettings({ uid, source }, settings, senderSettin
   return processParsedMessageForSettings({ uid, parsed }, settings, senderSettings);
 }
 
-async function processInventoryMessageSource({ auditId = "", messageUid, source }) {
+async function processInventoryMessageSource({ auditId = "", messageUid, source, senderScan }) {
   let settingsList = await settingsService.getEnabledSettings();
   const allSettings = settingsList;
   const parsed = await simpleParser(source);
 
-  if (auditId) {
+  if (senderScan) {
+    // Keep all sender mappings for collision checks, but only import for the edited vendor.
+    settingsList = allSettings.filter(
+      (settings) => settings.vendorId === senderScan.vendorId &&
+        settings.senderEmail === senderScan.senderEmail
+    );
+  } else if (auditId) {
     const audit = await auditsService.getAuditRecord(auditId);
 
     if (!audit || audit.isLegacy) {
@@ -1756,7 +1766,8 @@ async function processInventoryMessageSource({ auditId = "", messageUid, source 
     const result = await processParsedMessageForSettings(
       {
         uid: messageUid,
-        parsed
+        parsed,
+        requireMatchingHeaders: Boolean(senderScan)
       },
       settings,
       senderSettings

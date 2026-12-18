@@ -542,8 +542,8 @@ export function InventorySheetImportsPage() {
         </div>
       )}
 
-      {settingsVendor ? <AutoInventorySettingsModal vendorId={settingsVendor.id} vendorName={settingsVendor.name} onClose={() => setSettingsVendor(null)} onSaved={() => setRefreshNonce((current) => current + 1)} /> : null}
-      {isAddVendorOpen ? <AutoInventorySettingsModal onClose={() => setIsAddVendorOpen(false)} onSaved={() => { setView("vendors"); setRefreshNonce((current) => current + 1); }} /> : null}
+      {settingsVendor ? <AutoInventorySettingsModal vendorId={settingsVendor.id} vendorName={settingsVendor.name} onClose={() => setSettingsVendor(null)} onSaved={refreshAfterAction} /> : null}
+      {isAddVendorOpen ? <AutoInventorySettingsModal onClose={() => setIsAddVendorOpen(false)} onSaved={(notice) => { setView("vendors"); refreshAfterAction(notice); }} /> : null}
     </section>
   );
 }
